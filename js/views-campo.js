@@ -7,11 +7,15 @@ import {
   getTotalAves,
   getGalponStats,
   getTotalMortality,
+  getProductionPeriodInfo,
+  getWeekBounds,
   toCartones,
   formatCajasYCartones,
   formatShortDateES,
   getTodayISO
 } from './calculations.js';
+
+const PROD_PERIOD_STORAGE_KEY = 'avicola_costa_prod_periodo_v1';
 import {
   openCreateGalponModal,
   openEditGalponModal,
@@ -32,6 +36,9 @@ export function renderProduccionView(container, state, uiState) {
   const todayISO = getTodayISO();
 
   if (!uiState.prodFecha) uiState.prodFecha = todayISO;
+  if (!uiState.prodPeriodo) {
+    uiState.prodPeriodo = localStorage.getItem(PROD_PERIOD_STORAGE_KEY) === 'semanal' ? 'semanal' : 'diaria';
+  }
   if (!uiState.prodGalponId || !galpones.some((g) => g.id === uiState.prodGalponId)) {
     uiState.prodGalponId = galpones[0]?.id || 'galpon-1';
   }
@@ -46,6 +53,9 @@ export function renderProduccionView(container, state, uiState) {
   }
 
   const activeGalpon = galpones.find((g) => g.id === uiState.prodGalponId) || galpones[0];
+  const isWeeklyMode = uiState.prodPeriodo === 'semanal';
+  const periodDays = isWeeklyMode ? 7 : 1;
+  const weekInfo = getWeekBounds(uiState.prodFecha);
 
   const computePreview = () => {
     let totalCart = 0;
@@ -55,8 +65,9 @@ export function renderProduccionView(container, state, uiState) {
     const totalHuevos = Math.round(totalCart * eq.huevosPorCarton);
     const muertasHoy = Math.max(0, Math.round(Number(uiState.prodMuertas) || 0));
     const aves = Math.max(0, (Number(activeGalpon?.avesActivas) || 0) - muertasHoy);
-    const postura = aves > 0 ? (totalHuevos / aves) * 100 : 0;
-    return { totalCart, totalHuevos, postura, aves, muertasHoy };
+    const postura = aves > 0 ? (totalHuevos / (aves * periodDays)) * 100 : 0;
+    const cartonesPorDia = totalCart / periodDays;
+    return { totalCart, totalHuevos, postura, aves, muertasHoy, periodDays, cartonesPorDia };
   };
 
   const preview = computePreview();
@@ -105,17 +116,32 @@ export function renderProduccionView(container, state, uiState) {
     <section class="card form-card">
       <div class="card-head">
         <div>
-          <h2>📝 Registrar Producción Diaria</h2>
+          <h2>📝 Registrar Producción ${isWeeklyMode ? 'Semanal (7 días)' : 'Diaria'}</h2>
           <p class="muted">1 cartón = ${eq.huevosPorCarton} huevos · 1 caja = ${eq.cartonesPorCaja} cartones (${eq.huevosPorCaja} huevos)</p>
         </div>
-        ${todaySummary ? `<span class="badge-green">Hoy: ${todaySummary.totalHuevos} huevos (${todaySummary.posturaGeneral.toFixed(1)}%)</span>` : ''}
+        ${todaySummary ? `<span class="badge-green">${todaySummary.tipoPeriodo === 'semanal' ? 'Sem.' : 'Hoy'}: ${todaySummary.totalHuevos} huevos (${todaySummary.posturaGeneral.toFixed(1)}%)</span>` : ''}
       </div>
 
       <form id="form-produccion">
+        <div class="field mb-sm">
+          <span>Indicador de período de producción</span>
+          <div class="segmented-pills" id="prod-periodo-pills">
+            <button type="button" class="seg-btn ${!isWeeklyMode ? 'active' : ''}" data-prod-periodo="diaria">
+              <strong>📅 Producción Diaria</strong>
+              <small>Recolección de 1 día</small>
+            </button>
+            <button type="button" class="seg-btn ${isWeeklyMode ? 'active' : ''}" data-prod-periodo="semanal">
+              <strong>🗓️ Producción Semanal</strong>
+              <small>Acumulado de 7 días</small>
+            </button>
+          </div>
+        </div>
+
         <div class="form-row-2">
           <label class="field">
-            <span>Fecha de recolección</span>
+            <span>${isWeeklyMode ? 'Fecha dentro de la semana' : 'Fecha de recolección'}</span>
             <input type="date" id="prod-fecha" value="${escapeHtml(uiState.prodFecha)}" required />
+            ${isWeeklyMode ? `<small class="muted" id="prod-semana-hint">Semana: <strong>${escapeHtml(weekInfo.label)}</strong></small>` : ''}
           </label>
           <div class="field">
             <div class="field-head-inline">
@@ -192,11 +218,11 @@ export function renderProduccionView(container, state, uiState) {
 
         <div class="live-summary-bar" id="prod-live-bar">
           <div>
-            <span class="muted small">Total de este registro</span>
-            <strong id="prod-prev-huevos">${formatNumber(preview.totalHuevos, 0)} huevos (${formatNumber(preview.totalCart, 1)} cart.)</strong>
+            <span class="muted small">${isWeeklyMode ? 'Total de esta semana (7 días)' : 'Total de este registro'}</span>
+            <strong id="prod-prev-huevos">${formatNumber(preview.totalHuevos, 0)} huevos (${formatNumber(preview.totalCart, 1)} cart.)${isWeeklyMode ? ` · ~${formatNumber(preview.cartonesPorDia, 1)} cart./día` : ''}</strong>
           </div>
           <div class="text-right">
-            <span class="muted small" id="prod-prev-aves-label">% Postura (${preview.aves} aves activas)</span>
+            <span class="muted small" id="prod-prev-aves-label">${isWeeklyMode ? `% Postura semanal (${preview.aves} aves × 7d)` : `% Postura (${preview.aves} aves activas)`}</span>
             <strong id="prod-prev-postura" class="text-amber">${preview.postura.toFixed(1)}%</strong>
           </div>
         </div>
@@ -263,17 +289,17 @@ export function renderProduccionView(container, state, uiState) {
 
     <section class="card">
       <div class="card-head">
-        <h3>📊 Resumen Diario (% Postura Real)</h3>
+        <h3>📊 Resumen de Producción (% Postura Real)</h3>
         <span class="muted small">Base: ${totalAves} aves activas</span>
       </div>
       ${dailySummaries.length === 0 ? `
-        <p class="empty-state">Aún no hay registros de producción. Registra la recolección de hoy arriba.</p>
+        <p class="empty-state">Aún no hay registros de producción. Registra la recolección arriba.</p>
       ` : `
         <div class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
-                <th>Fecha</th>
+                <th>Período / Fecha</th>
                 <th>Por Galpón</th>
                 <th>Total</th>
                 <th>% Postura</th>
@@ -282,7 +308,10 @@ export function renderProduccionView(container, state, uiState) {
             <tbody>
               ${dailySummaries.slice(0, 10).map((d) => `
                 <tr>
-                  <td><strong>${formatShortDateES(d.fecha)}</strong><br><small class="muted">${d.fecha}</small></td>
+                  <td>
+                    <strong>${escapeHtml(d.periodoLabel || formatShortDateES(d.fecha))}</strong>
+                    <br><span class="badge ${d.tipoPeriodo === 'semanal' ? 'badge-amber' : 'badge-neutral'}">${d.tipoPeriodo === 'semanal' ? '🗓️ Semanal (7d)' : '📅 Diaria'}</span>
+                  </td>
                   <td>
                     ${d.galpones.map((g) => `
                       <div class="small">${escapeHtml(g.galponNombre)}: ${g.huevos} h. (${g.postura.toFixed(1)}%)</div>
@@ -290,7 +319,7 @@ export function renderProduccionView(container, state, uiState) {
                   </td>
                   <td>
                     <strong>${formatCajasYCartones(d.totalCartones, settings, true)}</strong>
-                    <br><small class="muted">${d.totalHuevos} huevos</small>
+                    <br><small class="muted">${d.totalHuevos} huevos${d.tipoPeriodo === 'semanal' ? ` (~${formatNumber(d.cartonesPorDia, 1)} c/día)` : ''}</small>
                   </td>
                   <td>
                     <span class="badge ${d.posturaGeneral >= 80 ? 'badge-green' : d.posturaGeneral >= 65 ? 'badge-amber' : 'badge-red'}">
@@ -314,6 +343,7 @@ export function renderProduccionView(container, state, uiState) {
       ` : `
         <div class="list-stack">
           ${recentEntries.map((p) => {
+            const pInfo = getProductionPeriodInfo(p);
             const totCart = EGG_TYPES.reduce((s, t) => s + (Number(p?.totalCartonesPorTipo?.[t]) || 0), 0);
             const desglose = EGG_TYPES
               .filter((t) => (Number(p?.totalCartonesPorTipo?.[t]) || 0) > 0)
@@ -323,7 +353,8 @@ export function renderProduccionView(container, state, uiState) {
               <div class="list-item">
                 <div class="list-item-main">
                   <div class="list-title">
-                    <strong>${formatShortDateES(p.fecha)}</strong> · ${escapeHtml(p.galponNombre || p.galponId)}
+                    <strong>${pInfo.isWeekly ? escapeHtml(p.semanaLabel || getWeekBounds(p.fecha).label) : formatShortDateES(p.fecha)}</strong> · ${escapeHtml(p.galponNombre || p.galponId)}
+                    <span class="badge ${pInfo.isWeekly ? 'badge-neutral' : 'badge-green'}">${pInfo.isWeekly ? '🗓️ Semanal (7d)' : '📅 Diaria'}</span>
                     <span class="badge badge-amber">${Number(p.porcentajePostura || 0).toFixed(1)}% postura</span>
                   </div>
                   <div class="list-sub">
@@ -346,9 +377,15 @@ export function renderProduccionView(container, state, uiState) {
     const hEl = container.querySelector('#prod-prev-huevos');
     const pEl = container.querySelector('#prod-prev-postura');
     const aEl = container.querySelector('#prod-prev-aves-label');
-    if (hEl) hEl.textContent = `${formatNumber(p.totalHuevos, 0)} huevos (${formatNumber(p.totalCart, 1)} cart.)`;
+    if (hEl) {
+      hEl.textContent = `${formatNumber(p.totalHuevos, 0)} huevos (${formatNumber(p.totalCart, 1)} cart.)${isWeeklyMode ? ` · ~${formatNumber(p.cartonesPorDia, 1)} cart./día` : ''}`;
+    }
     if (pEl) pEl.textContent = `${p.postura.toFixed(1)}%`;
-    if (aEl) aEl.textContent = `% Postura (${p.aves} aves activas)`;
+    if (aEl) {
+      aEl.textContent = isWeeklyMode
+        ? `% Postura semanal (${p.aves} aves × 7d)`
+        : `% Postura (${p.aves} aves activas)`;
+    }
     for (const t of EGG_TYPES) {
       const subEl = container.querySelector(`[data-type-subtotal="${t}"]`);
       if (subEl) {
@@ -356,6 +393,18 @@ export function renderProduccionView(container, state, uiState) {
       }
     }
   };
+
+  container.querySelectorAll('[data-prod-periodo]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      uiState.prodPeriodo = btn.dataset.prodPeriodo === 'semanal' ? 'semanal' : 'diaria';
+      try {
+        localStorage.setItem(PROD_PERIOD_STORAGE_KEY, uiState.prodPeriodo);
+      } catch {
+        // ignore
+      }
+      renderProduccionView(container, store.getSnapshot(), uiState);
+    });
+  });
 
   container.querySelector('#btn-campo-create-galpon')?.addEventListener('click', () => {
     openCreateGalponModal(state, (nuevo) => {
@@ -407,6 +456,10 @@ export function renderProduccionView(container, state, uiState) {
 
   container.querySelector('#prod-fecha')?.addEventListener('change', (e) => {
     uiState.prodFecha = e.target.value;
+    const hintEl = container.querySelector('#prod-semana-hint');
+    if (hintEl && uiState.prodFecha) {
+      hintEl.innerHTML = `Semana: <strong>${escapeHtml(getWeekBounds(uiState.prodFecha).label)}</strong>`;
+    }
   });
 
   container.querySelector('#prod-notas')?.addEventListener('input', (e) => {
@@ -476,6 +529,9 @@ export function renderProduccionView(container, state, uiState) {
 
       await store.addProduction({
         fecha: fechaSel,
+        tipoPeriodo: isWeeklyMode ? 'semanal' : 'diaria',
+        diasPeriodo: periodDays,
+        semanaLabel: isWeeklyMode ? getWeekBounds(fechaSel).label : null,
         galponId: activeGalpon.id,
         galponNombre: activeGalpon.nombre,
         avesAlRegistro: aves,
@@ -496,12 +552,13 @@ export function renderProduccionView(container, state, uiState) {
     };
     uiState.prodMuertas = 0;
     uiState.prodNotas = '';
+    const tipoTxt = isWeeklyMode ? 'semanal' : 'diaria';
     if (totalCart > 0 && muertasHoy > 0) {
-      showToast(`Producción (+${formatNumber(totalCart, 1)} cart.) y baja (-${muertasHoy} ave) guardadas`);
+      showToast(`Producción ${tipoTxt} (+${formatNumber(totalCart, 1)} cart.) y baja (-${muertasHoy} ave) guardadas`);
     } else if (muertasHoy > 0) {
       showToast(`Mortalidad registrada (-${muertasHoy} ave). Quedan ${aves} activas.`);
     } else {
-      showToast(`Producción guardada (+${formatNumber(totalCart, 1)} cartones al stock)`);
+      showToast(`Producción ${tipoTxt} guardada (+${formatNumber(totalCart, 1)} cartones al stock)`);
     }
   });
 
@@ -614,7 +671,7 @@ export function renderInsumosView(container, state, uiState) {
               <tr>
                 <td>
                   <strong>${escapeHtml(w.label)}</strong>
-                  <br><small class="muted">${w.diasConProduccion} días reg. · ${w.posturaPromedio.toFixed(1)}% post.</small>
+                  <br><small class="muted">${w.diasConProduccion} días${w.tieneSemanal ? ' (Semanal)' : ' reg.'} · ${w.posturaPromedio.toFixed(1)}% post.</small>
                 </td>
                 <td>
                   <strong>${escapeHtml(w.produccionTexto)}</strong>

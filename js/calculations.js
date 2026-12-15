@@ -131,27 +131,44 @@ export function calculateInventory(state) {
   };
 }
 
+export function getProductionPeriodInfo(entry) {
+  const isWeekly = entry?.tipoPeriodo === 'semanal';
+  const dias = isWeekly ? Math.max(1, Number(entry?.diasPeriodo) || 7) : 1;
+  return {
+    tipoPeriodo: isWeekly ? 'semanal' : 'diaria',
+    isWeekly,
+    dias
+  };
+}
+
 /**
- * Resumen diario de producción y % de postura general y por galpón
+ * Resumen de producción (diaria o semanal) y % de postura general y por galpón
  */
 export function getDailyProductionSummaries(productions = [], settings, mortalities = []) {
   const totalAves = getTotalAves(settings, mortalities);
   const { huevosPorCarton } = getEquivalencias(settings);
-  const byDate = new Map();
+  const byKey = new Map();
 
   for (const p of productions) {
     const fecha = p.fecha;
     if (!fecha) continue;
-    if (!byDate.has(fecha)) {
-      byDate.set(fecha, {
+    const periodInfo = getProductionPeriodInfo(p);
+    const key = periodInfo.isWeekly ? `${fecha}__semanal` : fecha;
+
+    if (!byKey.has(key)) {
+      byKey.set(key, {
+        key,
         fecha,
+        tipoPeriodo: periodInfo.tipoPeriodo,
+        diasPeriodo: periodInfo.dias,
+        periodoLabel: periodInfo.isWeekly ? (p.semanaLabel || getWeekBounds(fecha).label) : formatShortDateES(fecha),
         totalHuevos: 0,
         totalCartones: 0,
         porTipo: { Extra: 0, A: 0, B: 0, C: 0 },
         porGalpon: {}
       });
     }
-    const day = byDate.get(fecha);
+    const day = byKey.get(key);
     const entryCartones = EGG_TYPES.reduce((acc, t) => {
       const raw = p?.totalCartonesPorTipo?.[t];
       const tc = raw != null && !Number.isNaN(Number(raw))
@@ -181,19 +198,22 @@ export function getDailyProductionSummaries(productions = [], settings, mortalit
     day.porGalpon[gid].cartones += entryCartones;
   }
 
-  return Array.from(byDate.values())
+  return Array.from(byKey.values())
     .map((d) => {
+      const dias = d.diasPeriodo || 1;
       const galponList = Object.values(d.porGalpon).map((g) => ({
         ...g,
-        postura: g.aves > 0 ? (g.huevos / g.aves) * 100 : 0
+        postura: g.aves > 0 ? (g.huevos / (g.aves * dias)) * 100 : 0
       }));
       return {
         ...d,
-        posturaGeneral: totalAves > 0 ? (d.totalHuevos / totalAves) * 100 : 0,
+        cartonesPorDia: d.totalCartones / dias,
+        huevosPorDia: d.totalHuevos / dias,
+        posturaGeneral: totalAves > 0 ? (d.totalHuevos / (totalAves * dias)) * 100 : 0,
         galpones: galponList
       };
     })
-    .sort((a, b) => b.fecha.localeCompare(a.fecha));
+    .sort((a, b) => b.fecha.localeCompare(a.fecha) || (b.diasPeriodo - a.diasPeriodo));
 }
 
 /**
@@ -416,6 +436,7 @@ export function calculateWeeklyTraceability(state) {
         produccionHuevos: 0,
         valorProduccionEstimado: 0,
         diasConProduccion: new Set(),
+        maxDiasSemanal: 0,
         sacosAlimento: 0,
         costoAlimento: 0,
         costoSeparadores: 0,
@@ -435,7 +456,12 @@ export function calculateWeeklyTraceability(state) {
   for (const p of productions) {
     if (!p.fecha) continue;
     const w = ensureWeek(p.fecha);
-    w.diasConProduccion.add(p.fecha);
+    const periodInfo = getProductionPeriodInfo(p);
+    if (periodInfo.isWeekly) {
+      w.maxDiasSemanal = Math.max(w.maxDiasSemanal, periodInfo.dias);
+    } else {
+      w.diasConProduccion.add(p.fecha);
+    }
     let cart = 0;
     for (const t of EGG_TYPES) {
       const raw = p?.totalCartonesPorTipo?.[t];
@@ -479,13 +505,16 @@ export function calculateWeeklyTraceability(state) {
   return Array.from(weeks.values())
     .map((w) => {
       const produccionCajas = w.produccionCartones / cartonesPorCaja;
-      const dias = w.diasConProduccion.size;
+      const dias = w.maxDiasSemanal > 0
+        ? Math.min(7, Math.max(w.diasConProduccion.size, w.maxDiasSemanal))
+        : w.diasConProduccion.size;
       const posturaPromedio = totalAves > 0 && dias > 0
         ? (w.produccionHuevos / (totalAves * dias)) * 100
         : 0;
       return {
         ...w,
         diasConProduccion: dias,
+        tieneSemanal: w.maxDiasSemanal > 0,
         produccionCajas: Math.round(produccionCajas * 100) / 100,
         produccionTexto: formatCajasYCartones(w.produccionCartones, settings, true),
         posturaPromedio,
@@ -657,17 +686,24 @@ export function calculateBreakEven(state) {
     : 0;
   const peOperativoCajasDia = peOperativoCartonesDia / cartonesPorCaja;
 
-  // Producción diaria real promedio (últimos 30 días con registro)
+  // Producción diaria real promedio (ponderada por días cubiertos: 1d diaria, 7d semanal)
   const dailySummaries = getDailyProductionSummaries(productions, settings);
-  const recentDays = dailySummaries.slice(0, 30);
-  const promedioRealCartonesDia = recentDays.length > 0
-    ? recentDays.reduce((s, d) => s + d.totalCartones, 0) / recentDays.length
-    : 0;
+  let totalCartRecent = 0;
+  let diasAnalizados = 0;
+  for (const d of dailySummaries) {
+    totalCartRecent += d.totalCartones;
+    diasAnalizados += d.diasPeriodo || 1;
+    if (diasAnalizados >= 30) break;
+  }
+  const promedioRealCartonesDia = diasAnalizados > 0 ? totalCartRecent / diasAnalizados : 0;
   const promedioRealCajasDia = promedioRealCartonesDia / cartonesPorCaja;
 
   const todayISO = getTodayISO();
-  const todaySummary = dailySummaries.find((d) => d.fecha === todayISO);
-  const hoyCartones = todaySummary ? todaySummary.totalCartones : 0;
+  const todayDaily = dailySummaries.find((d) => d.fecha === todayISO && d.tipoPeriodo !== 'semanal');
+  const todayAny = dailySummaries.find((d) => d.fecha === todayISO);
+  const hoyCartones = todayDaily
+    ? todayDaily.totalCartones
+    : (todayAny ? todayAny.cartonesPorDia : 0);
 
   return {
     alimentoDiario,
@@ -694,7 +730,7 @@ export function calculateBreakEven(state) {
     promedioRealCartonesDia,
     promedioRealCajasDia,
     hoyCartones,
-    diasAnalizados: recentDays.length,
+    diasAnalizados,
     diferenciaVsEquilibrio: promedioRealCartonesDia - peCartonesDia
   };
 }

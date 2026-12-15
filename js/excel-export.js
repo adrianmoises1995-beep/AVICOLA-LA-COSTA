@@ -69,9 +69,10 @@ export function exportToExcel(state) {
   ]);
 
   sheet1Rows.push([]);
-  sheet1Rows.push(['REGISTROS DE PRODUCCIÓN DIARIA']);
+  sheet1Rows.push(['REGISTROS DE PRODUCCIÓN (DIARIA / SEMANAL)']);
   sheet1Rows.push([
     'Fecha',
+    'Periodicidad',
     'Galpón',
     'Aves',
     'Extra (Cart.)',
@@ -91,8 +92,12 @@ export function exportToExcel(state) {
     const cB = Number(p?.totalCartonesPorTipo?.B) || 0;
     const cC = Number(p?.totalCartonesPorTipo?.C) || 0;
     const totCart = cExtra + cA + cB + cC;
+    const periodicidad = p?.tipoPeriodo === 'semanal'
+      ? `Semanal (${Number(p.diasPeriodo) || 7}d)`
+      : 'Diaria (1d)';
     sheet1Rows.push([
       p.fecha,
+      periodicidad,
       p.galponNombre || p.galponId,
       Number(p.avesAlRegistro) || 0,
       cExtra,
@@ -107,10 +112,17 @@ export function exportToExcel(state) {
   }
 
   sheet1Rows.push([]);
-  sheet1Rows.push(['RESUMEN POR DÍA (POSTURA TOTAL GRANJA)']);
-  sheet1Rows.push(['Fecha', 'Total Cartones', 'Total Huevos', '% Postura General']);
+  sheet1Rows.push(['RESUMEN DE PRODUCCIÓN (POSTURA TOTAL GRANJA)']);
+  sheet1Rows.push(['Fecha / Período', 'Tipo', 'Días Cubiertos', 'Total Cartones', 'Total Huevos', '% Postura General']);
   for (const d of dailyProd) {
-    sheet1Rows.push([d.fecha, d.totalCartones, d.totalHuevos, Number(d.posturaGeneral.toFixed(2))]);
+    sheet1Rows.push([
+      d.periodoLabel || d.fecha,
+      d.tipoPeriodo === 'semanal' ? 'Semanal' : 'Diaria',
+      d.diasPeriodo || 1,
+      d.totalCartones,
+      d.totalHuevos,
+      Number(d.posturaGeneral.toFixed(2))
+    ]);
   }
 
   sheet1Rows.push([]);
