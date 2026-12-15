@@ -1,0 +1,700 @@
+import { EGG_TYPES } from './store.js';
+
+export function getEquivalencias(settings) {
+  const huevosPorCarton = Math.max(1, Number(settings?.equivalencias?.huevosPorCarton) || 30);
+  const cartonesPorCaja = Math.max(1, Number(settings?.equivalencias?.cartonesPorCaja) || 12);
+  return {
+    huevosPorCarton,
+    cartonesPorCaja,
+    huevosPorCaja: huevosPorCarton * cartonesPorCaja
+  };
+}
+
+export function getGalponMortalities(galponId, mortalities = []) {
+  return (mortalities || [])
+    .filter((m) => m.galponId === galponId)
+    .reduce((sum, m) => sum + (Number(m.cantidad) || 0), 0);
+}
+
+export function getGalponStats(galpon, mortalities = []) {
+  const muertas = getGalponMortalities(galpon.id, mortalities);
+  const base = galpon.avesIniciales !== undefined
+    ? (Number(galpon.avesIniciales) || 0)
+    : (Number(galpon.aves) || 0);
+  const avesActivas = Math.max(0, base - muertas);
+  return {
+    ...galpon,
+    avesIniciales: base,
+    muertas,
+    avesActivas
+  };
+}
+
+export function getTotalMortality(mortalities = []) {
+  return (mortalities || []).reduce((sum, m) => sum + (Number(m.cantidad) || 0), 0);
+}
+
+export function getTotalAves(settings, mortalities = []) {
+  return (settings?.galpones || []).reduce(
+    (sum, g) => sum + getGalponStats(g, mortalities).avesActivas,
+    0
+  );
+}
+
+export function toCartones(cajas = 0, cartones = 0, settings) {
+  const { cartonesPorCaja } = getEquivalencias(settings);
+  return (Number(cajas) || 0) * cartonesPorCaja + (Number(cartones) || 0);
+}
+
+export function splitCajasYCartones(totalCartones, settings) {
+  const { cartonesPorCaja } = getEquivalencias(settings);
+  const sign = totalCartones < 0 ? -1 : 1;
+  const abs = Math.round(Math.abs(totalCartones) * 100) / 100;
+  const cajas = Math.floor(abs / cartonesPorCaja);
+  const cartones = Math.round((abs - cajas * cartonesPorCaja) * 100) / 100;
+  return { sign, cajas, cartones };
+}
+
+export function formatCajasYCartones(totalCartones, settings, short = false) {
+  const { sign, cajas, cartones } = splitCajasYCartones(totalCartones, settings);
+  const prefix = sign < 0 ? '-' : '';
+  if (cajas === 0 && cartones === 0) return short ? '0 cart.' : '0 cartones';
+  const parts = [];
+  if (cajas > 0) parts.push(`${cajas} ${cajas === 1 ? 'caja' : 'cajas'}`);
+  if (cartones > 0) parts.push(`${cartones} ${short ? 'cart.' : (cartones === 1 ? 'cartón' : 'cartones')}`);
+  return `${prefix}${parts.join(' + ')}`;
+}
+
+/**
+ * Inventario disponible automático por tipo (Extra, A, B, C)
+ * Calculado de forma determinística: stockInicial + producido - vendido
+ * para evitar colisiones offline entre ambos teléfonos.
+ */
+export function calculateInventory(state) {
+  const { settings, productions = [], sales = [] } = state;
+  const { huevosPorCarton, cartonesPorCaja } = getEquivalencias(settings);
+
+  const byType = {};
+  let totalDisponibleCartones = 0;
+  let totalProducidoCartones = 0;
+  let totalVendidoCartones = 0;
+  let valorInventarioEstimado = 0;
+
+  for (const tipo of EGG_TYPES) {
+    const inicial = Number(settings?.stockInicial?.[tipo]) || 0;
+    let producido = 0;
+    for (const p of productions) {
+      const c = Number(p?.totalCartonesPorTipo?.[tipo]);
+      if (!Number.isNaN(c)) {
+        producido += c;
+      } else {
+        producido += toCartones(p?.cajas?.[tipo] || 0, p?.cartones?.[tipo] || 0, settings);
+      }
+    }
+
+    let vendido = 0;
+    for (const s of sales) {
+      if (s.tipoHuevo === tipo) {
+        vendido += Number(s.totalCartones) || 0;
+      }
+    }
+
+    const disponibleCartones = Math.round((inicial + producido - vendido) * 100) / 100;
+    const disponibleHuevos = Math.round(disponibleCartones * huevosPorCarton);
+    const precioCarton = Number(settings?.precios?.[tipo]?.carton) || 0;
+
+    byType[tipo] = {
+      tipo,
+      inicialCartones: inicial,
+      producidoCartones: Math.round(producido * 100) / 100,
+      vendidoCartones: Math.round(vendido * 100) / 100,
+      disponibleCartones,
+      disponibleHuevos,
+      disponibleCajasDecimal: Math.round((disponibleCartones / cartonesPorCaja) * 100) / 100,
+      textoCajasCartones: formatCajasYCartones(disponibleCartones, settings, true),
+      valorEstimado: Math.max(0, disponibleCartones) * precioCarton
+    };
+
+    totalDisponibleCartones += disponibleCartones;
+    totalProducidoCartones += producido;
+    totalVendidoCartones += vendido;
+    valorInventarioEstimado += byType[tipo].valorEstimado;
+  }
+
+  return {
+    byType,
+    totalDisponibleCartones: Math.round(totalDisponibleCartones * 100) / 100,
+    totalDisponibleHuevos: Math.round(totalDisponibleCartones * huevosPorCarton),
+    totalProducidoCartones: Math.round(totalProducidoCartones * 100) / 100,
+    totalVendidoCartones: Math.round(totalVendidoCartones * 100) / 100,
+    valorInventarioEstimado
+  };
+}
+
+/**
+ * Resumen diario de producción y % de postura general y por galpón
+ */
+export function getDailyProductionSummaries(productions = [], settings, mortalities = []) {
+  const totalAves = getTotalAves(settings, mortalities);
+  const { huevosPorCarton } = getEquivalencias(settings);
+  const byDate = new Map();
+
+  for (const p of productions) {
+    const fecha = p.fecha;
+    if (!fecha) continue;
+    if (!byDate.has(fecha)) {
+      byDate.set(fecha, {
+        fecha,
+        totalHuevos: 0,
+        totalCartones: 0,
+        porTipo: { Extra: 0, A: 0, B: 0, C: 0 },
+        porGalpon: {}
+      });
+    }
+    const day = byDate.get(fecha);
+    const entryCartones = EGG_TYPES.reduce((acc, t) => {
+      const raw = p?.totalCartonesPorTipo?.[t];
+      const tc = raw != null && !Number.isNaN(Number(raw))
+        ? Number(raw)
+        : toCartones(p?.cajas?.[t], p?.cartones?.[t], settings);
+      day.porTipo[t] += tc;
+      return acc + tc;
+    }, 0);
+    const entryHuevos = Number(p.totalHuevos) || Math.round(entryCartones * huevosPorCarton);
+
+    day.totalCartones += entryCartones;
+    day.totalHuevos += entryHuevos;
+
+    const gid = p.galponId || 'general';
+    if (!day.porGalpon[gid]) {
+      const galponCfg = (settings?.galpones || []).find((g) => g.id === gid);
+      const activasCfg = galponCfg ? getGalponStats(galponCfg, mortalities).avesActivas : 0;
+      day.porGalpon[gid] = {
+        galponId: gid,
+        galponNombre: p.galponNombre || galponCfg?.nombre || gid,
+        aves: Number(p.avesAlRegistro) || activasCfg,
+        huevos: 0,
+        cartones: 0
+      };
+    }
+    day.porGalpon[gid].huevos += entryHuevos;
+    day.porGalpon[gid].cartones += entryCartones;
+  }
+
+  return Array.from(byDate.values())
+    .map((d) => {
+      const galponList = Object.values(d.porGalpon).map((g) => ({
+        ...g,
+        postura: g.aves > 0 ? (g.huevos / g.aves) * 100 : 0
+      }));
+      return {
+        ...d,
+        posturaGeneral: totalAves > 0 ? (d.totalHuevos / totalAves) * 100 : 0,
+        galpones: galponList
+      };
+    })
+    .sort((a, b) => b.fecha.localeCompare(a.fecha));
+}
+
+/**
+ * Directorio de clientes con historial y saldo pendiente
+ */
+export function calculateClientBalances(clients = [], sales = []) {
+  const map = new Map();
+
+  for (const c of clients) {
+    map.set(c.id, {
+      ...c,
+      totalComprado: 0,
+      totalPagado: 0,
+      saldoPendiente: 0,
+      comprasCount: 0,
+      pendientesCount: 0,
+      ultimaCompra: null,
+      ventas: []
+    });
+  }
+
+  for (const s of sales) {
+    const key = s.clienteId || `nombre:${s.clienteNombre || 'Cliente General'}`;
+    if (!map.has(key)) {
+      map.set(key, {
+        id: key,
+        nombre: s.clienteNombre || 'Cliente General',
+        telefono: '',
+        notas: '',
+        isAdHoc: true,
+        totalComprado: 0,
+        totalPagado: 0,
+        saldoPendiente: 0,
+        comprasCount: 0,
+        pendientesCount: 0,
+        ultimaCompra: null,
+        ventas: []
+      });
+    }
+    const entry = map.get(key);
+    const monto = Number(s.totalVenta) || 0;
+    entry.totalComprado += monto;
+    entry.comprasCount += 1;
+    if (s.estado === 'Pagado') {
+      entry.totalPagado += monto;
+    } else {
+      entry.saldoPendiente += monto;
+      entry.pendientesCount += 1;
+    }
+    if (!entry.ultimaCompra || s.fecha > entry.ultimaCompra) {
+      entry.ultimaCompra = s.fecha;
+    }
+    entry.ventas.push(s);
+  }
+
+  const all = Array.from(map.values()).map((c) => ({
+    ...c,
+    ventas: [...c.ventas].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''))
+  }));
+
+  all.sort((a, b) => b.saldoPendiente - a.saldoPendiente || a.nombre.localeCompare(b.nombre));
+
+  const deudores = all.filter((c) => c.saldoPendiente > 0);
+  const totalPorCobrar = sales
+    .filter((s) => s.estado !== 'Pagado')
+    .reduce((sum, s) => sum + (Number(s.totalVenta) || 0), 0);
+  const totalCobrado = sales
+    .filter((s) => s.estado === 'Pagado')
+    .reduce((sum, s) => sum + (Number(s.totalVenta) || 0), 0);
+
+  return {
+    clientesConSaldo: all,
+    deudores,
+    totalPorCobrar,
+    totalCobrado
+  };
+}
+
+// ---------------- FECHAS Y PERÍODOS ----------------
+
+export function parseISODate(dateStr) {
+  const [y, m, d] = (dateStr || new Date().toISOString().slice(0, 10)).split('-').map(Number);
+  return new Date(y, (m || 1) - 1, d || 1);
+}
+
+export function formatISODate(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getTodayISO() {
+  return formatISODate(new Date());
+}
+
+const MONTHS_SHORT = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+
+export function formatShortDateES(dateStr) {
+  if (!dateStr) return '';
+  const d = parseISODate(dateStr);
+  return `${String(d.getDate()).padStart(2, '0')} ${MONTHS_SHORT[d.getMonth()]}`;
+}
+
+export function getISOWeekNumber(date) {
+  const tmp = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+  const dayNum = tmp.getUTCDay() || 7;
+  tmp.setUTCDate(tmp.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(tmp.getUTCFullYear(), 0, 1));
+  return {
+    year: tmp.getUTCFullYear(),
+    week: Math.ceil((((tmp - yearStart) / 86400000) + 1) / 7)
+  };
+}
+
+export function getWeekBounds(dateStr) {
+  const d = parseISODate(dateStr);
+  const day = d.getDay(); // 0=Sun..6=Sat
+  const diffToMonday = day === 0 ? -6 : 1 - day;
+  const monday = new Date(d.getFullYear(), d.getMonth(), d.getDate() + diffToMonday);
+  const sunday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6);
+  const start = formatISODate(monday);
+  const end = formatISODate(sunday);
+  const iso = getISOWeekNumber(monday);
+  return {
+    key: `${iso.year}-W${String(iso.week).padStart(2, '0')}`,
+    start,
+    end,
+    label: `Sem ${iso.week} (${formatShortDateES(start)} - ${formatShortDateES(end)})`
+  };
+}
+
+export function getPeriodBounds(periodType, anchorDateStr) {
+  const d = parseISODate(anchorDateStr);
+  const y = d.getFullYear();
+  const m = d.getMonth();
+
+  if (periodType === 'semana') {
+    return getWeekBounds(anchorDateStr);
+  }
+
+  if (periodType === 'quincena') {
+    const day = d.getDate();
+    if (day <= 15) {
+      const start = formatISODate(new Date(y, m, 1));
+      const end = formatISODate(new Date(y, m, 15));
+      return {
+        key: `${y}-${m + 1}-Q1`,
+        start,
+        end,
+        label: `1ra Quincena ${MONTHS_SHORT[m]} ${y} (01 - 15)`
+      };
+    } else {
+      const lastDay = new Date(y, m + 1, 0).getDate();
+      const start = formatISODate(new Date(y, m, 16));
+      const end = formatISODate(new Date(y, m, lastDay));
+      return {
+        key: `${y}-${m + 1}-Q2`,
+        start,
+        end,
+        label: `2da Quincena ${MONTHS_SHORT[m]} ${y} (16 - ${lastDay})`
+      };
+    }
+  }
+
+  // mes
+  const lastDay = new Date(y, m + 1, 0).getDate();
+  const start = formatISODate(new Date(y, m, 1));
+  const end = formatISODate(new Date(y, m, lastDay));
+  return {
+    key: `${y}-${m + 1}`,
+    start,
+    end,
+    label: `${MONTHS_SHORT[m]} ${y} (01 - ${lastDay})`
+  };
+}
+
+export function shiftPeriodAnchor(periodType, anchorDateStr, delta) {
+  const d = parseISODate(anchorDateStr);
+  if (periodType === 'semana') {
+    d.setDate(d.getDate() + delta * 7);
+    return formatISODate(d);
+  }
+  if (periodType === 'quincena') {
+    const isFirst = d.getDate() <= 15;
+    if (delta > 0) {
+      return isFirst
+        ? formatISODate(new Date(d.getFullYear(), d.getMonth(), 16))
+        : formatISODate(new Date(d.getFullYear(), d.getMonth() + 1, 1));
+    } else {
+      return isFirst
+        ? formatISODate(new Date(d.getFullYear(), d.getMonth() - 1, 16))
+        : formatISODate(new Date(d.getFullYear(), d.getMonth(), 1));
+    }
+  }
+  // mes
+  return formatISODate(new Date(d.getFullYear(), d.getMonth() + delta, 1));
+}
+
+function inRange(dateStr, start, end) {
+  return Boolean(dateStr) && dateStr >= start && dateStr <= end;
+}
+
+/**
+ * Trazabilidad semanal comparativa (Producción vs Alimento, Separadores, Mano de obra)
+ */
+export function calculateWeeklyTraceability(state) {
+  const { settings, productions = [], expenses = [], sales = [], mortalities = [] } = state;
+  const { huevosPorCarton, cartonesPorCaja } = getEquivalencias(settings);
+  const totalAves = getTotalAves(settings, mortalities);
+
+  const weeks = new Map();
+
+  const ensureWeek = (dateStr) => {
+    const bounds = getWeekBounds(dateStr);
+    if (!weeks.has(bounds.key)) {
+      weeks.set(bounds.key, {
+        ...bounds,
+        produccionCartones: 0,
+        produccionHuevos: 0,
+        valorProduccionEstimado: 0,
+        diasConProduccion: new Set(),
+        sacosAlimento: 0,
+        costoAlimento: 0,
+        costoSeparadores: 0,
+        costoManoObra: 0,
+        costoOtros: 0,
+        totalInversion: 0,
+        ingresosCobrados: 0,
+        ventasDespachadas: 0
+      });
+    }
+    return weeks.get(bounds.key);
+  };
+
+  // Siempre incluir semana actual
+  ensureWeek(getTodayISO());
+
+  for (const p of productions) {
+    if (!p.fecha) continue;
+    const w = ensureWeek(p.fecha);
+    w.diasConProduccion.add(p.fecha);
+    let cart = 0;
+    for (const t of EGG_TYPES) {
+      const raw = p?.totalCartonesPorTipo?.[t];
+      const tc = raw != null && !Number.isNaN(Number(raw))
+        ? Number(raw)
+        : toCartones(p?.cajas?.[t], p?.cartones?.[t], settings);
+      cart += tc;
+      w.valorProduccionEstimado += tc * (Number(settings?.precios?.[t]?.carton) || 0);
+    }
+    w.produccionCartones += cart;
+    w.produccionHuevos += Number(p.totalHuevos) || Math.round(cart * huevosPorCarton);
+  }
+
+  for (const e of expenses) {
+    if (!e.fecha) continue;
+    const w = ensureWeek(e.fecha);
+    const total = Number(e.total) || 0;
+    w.totalInversion += total;
+    if (e.categoria === 'Alimento') {
+      w.sacosAlimento += Number(e.cantidad) || 0;
+      w.costoAlimento += total;
+    } else if (e.categoria === 'Separadores') {
+      w.costoSeparadores += total;
+    } else if (e.categoria === 'Mano de obra') {
+      w.costoManoObra += total;
+    } else {
+      w.costoOtros += total;
+    }
+  }
+
+  for (const s of sales) {
+    const fechaPago = s.estado === 'Pagado' ? (s.fechaCobro || s.fecha) : null;
+    if (fechaPago) {
+      ensureWeek(fechaPago).ingresosCobrados += Number(s.totalVenta) || 0;
+    }
+    if (s.fecha) {
+      ensureWeek(s.fecha).ventasDespachadas += Number(s.totalVenta) || 0;
+    }
+  }
+
+  return Array.from(weeks.values())
+    .map((w) => {
+      const produccionCajas = w.produccionCartones / cartonesPorCaja;
+      const dias = w.diasConProduccion.size;
+      const posturaPromedio = totalAves > 0 && dias > 0
+        ? (w.produccionHuevos / (totalAves * dias)) * 100
+        : 0;
+      return {
+        ...w,
+        diasConProduccion: dias,
+        produccionCajas: Math.round(produccionCajas * 100) / 100,
+        produccionTexto: formatCajasYCartones(w.produccionCartones, settings, true),
+        posturaPromedio,
+        costoAlimentoPorCaja: produccionCajas > 0 ? w.costoAlimento / produccionCajas : 0,
+        costoAlimentoPorCarton: w.produccionCartones > 0 ? w.costoAlimento / w.produccionCartones : 0,
+        sacosPorCaja: produccionCajas > 0 ? w.sacosAlimento / produccionCajas : 0,
+        pctAlimentoSobreValor: w.valorProduccionEstimado > 0
+          ? (w.costoAlimento / w.valorProduccionEstimado) * 100
+          : 0
+      };
+    })
+    .sort((a, b) => b.start.localeCompare(a.start));
+}
+
+/**
+ * Flujo de Caja y Rentabilidad (Semanal / Quincenal / Mensual)
+ */
+export function calculateCashFlow(state, periodType = 'semana', anchorDateStr = getTodayISO()) {
+  const { sales = [], expenses = [], clients = [] } = state;
+  const period = getPeriodBounds(periodType, anchorDateStr);
+
+  const ventasCobradasPeriodo = sales.filter(
+    (s) => s.estado === 'Pagado' && inRange(s.fechaCobro || s.fecha, period.start, period.end)
+  );
+  const totalCobrado = ventasCobradasPeriodo.reduce((sum, s) => sum + (Number(s.totalVenta) || 0), 0);
+
+  const ventasPendientesPeriodo = sales.filter(
+    (s) => s.estado !== 'Pagado' && inRange(s.fecha, period.start, period.end)
+  );
+  const porCobrarPeriodo = ventasPendientesPeriodo.reduce((sum, s) => sum + (Number(s.totalVenta) || 0), 0);
+
+  // Deuda total activa (lo que me deben hoy)
+  const { deudores, totalPorCobrar } = calculateClientBalances(clients, sales);
+
+  const gastosPeriodo = expenses.filter((e) => inRange(e.fecha, period.start, period.end));
+  const inversionPorCategoria = {
+    Alimento: 0,
+    Separadores: 0,
+    'Mano de obra': 0,
+    Otros: 0
+  };
+  let totalInvertido = 0;
+
+  for (const g of gastosPeriodo) {
+    const monto = Number(g.total) || 0;
+    totalInvertido += monto;
+    if (Object.prototype.hasOwnProperty.call(inversionPorCategoria, g.categoria)) {
+      inversionPorCategoria[g.categoria] += monto;
+    } else {
+      inversionPorCategoria.Otros += monto;
+    }
+  }
+
+  const utilidadNetaReal = totalCobrado - totalInvertido;
+  const margenNeto = totalCobrado > 0 ? (utilidadNetaReal / totalCobrado) * 100 : 0;
+
+  // Tabla detallada cronológica
+  const movimientos = [
+    ...ventasCobradasPeriodo.map((s) => ({
+      id: s.id,
+      fecha: s.fechaCobro || s.fecha,
+      tipo: 'Ingreso',
+      categoria: 'Cobro Venta',
+      detalle: `${s.clienteNombre || 'Cliente'} · ${s.cantidad} ${s.unidad}(s) Tipo ${s.tipoHuevo}${s.fecha !== (s.fechaCobro || s.fecha) ? ` (venta ${formatShortDateES(s.fecha)})` : ''}`,
+      monto: Number(s.totalVenta) || 0
+    })),
+    ...gastosPeriodo.map((g) => ({
+      id: g.id,
+      fecha: g.fecha,
+      tipo: 'Egreso',
+      categoria: g.categoria,
+      detalle: g.descripcion || `${g.categoria}${g.cantidad ? ` (${g.cantidad} u.)` : ''}`,
+      monto: -(Number(g.total) || 0)
+    }))
+  ].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
+
+  return {
+    period,
+    totalCobrado,
+    ventasCobradasCount: ventasCobradasPeriodo.length,
+    totalPorCobrarGlobal: totalPorCobrar,
+    porCobrarPeriodo,
+    deudores,
+    inversionPorCategoria,
+    totalInvertido,
+    utilidadNetaReal,
+    margenNeto,
+    movimientos
+  };
+}
+
+/**
+ * Estructura de Costos, Depreciación, Amortización y Punto de Equilibrio
+ */
+export function calculateBreakEven(state) {
+  const { settings, productions = [], sales = [] } = state;
+  const { cartonesPorCaja } = getEquivalencias(settings);
+  const ec = settings.estructuraCostos || {};
+
+  const sacosPorSemana = Number(ec.sacosPorSemana) || 0;
+  const precioSaco = Number(ec.precioSaco) || 0;
+  const costoSeparadorPorCarton = Number(ec.costoSeparadorPorCarton) || 0;
+  const manoObraMensual = Number(ec.manoObraMensual) || 0;
+  const gastosOperativosMensuales = Number(ec.gastosOperativosMensuales) || 0;
+
+  const valorInfra = Number(ec.valorInfraestructura) || 0;
+  const vidaUtilInfraMeses = Math.max(1, Number(ec.vidaUtilInfraMeses) || 60);
+  const depreciacionMensual = valorInfra / vidaUtilInfraMeses;
+  const depreciacionDiaria = depreciacionMensual / 30;
+
+  const costoLoteAves = Number(ec.costoLoteAves) || 0;
+  const valorRescateLote = Number(ec.valorRescateLote) || 0;
+  const cicloLoteMeses = Math.max(1, Number(ec.cicloLoteMeses) || 16);
+  const amortizacionLoteMensual = Math.max(0, costoLoteAves - valorRescateLote) / cicloLoteMeses;
+  const amortizacionLoteDiaria = amortizacionLoteMensual / 30;
+
+  const alimentoDiario = (sacosPorSemana * precioSaco) / 7;
+  const alimentoMensual = alimentoDiario * 30;
+
+  const fijosOperativosMensuales = manoObraMensual + gastosOperativosMensuales;
+  const fijosOperativosDiarios = fijosOperativosMensuales / 30;
+
+  const totalCostosFijosYAlimentoDiario =
+    fijosOperativosDiarios + alimentoDiario + depreciacionDiaria + amortizacionLoteDiaria;
+  const totalCostosCajaDiario = fijosOperativosDiarios + alimentoDiario;
+
+  // Calcular precio promedio ponderado por cartón según producción o ventas reales (fallback: promedio de precios configurados)
+  const mixCounts = { Extra: 0, A: 0, B: 0, C: 0 };
+  let totalMix = 0;
+  for (const s of sales) {
+    if (mixCounts[s.tipoHuevo] !== undefined) {
+      const c = Number(s.totalCartones) || 0;
+      mixCounts[s.tipoHuevo] += c;
+      totalMix += c;
+    }
+  }
+  let mixSource = 'ventas reales';
+  if (totalMix === 0) {
+    for (const p of productions) {
+      for (const t of EGG_TYPES) {
+        const c = Number(p?.totalCartonesPorTipo?.[t]) || 0;
+        mixCounts[t] += c;
+        totalMix += c;
+      }
+    }
+    mixSource = totalMix > 0 ? 'producción real' : 'promedio configurado';
+  }
+
+  let precioPromedioCarton = 0;
+  if (totalMix > 0) {
+    for (const t of EGG_TYPES) {
+      const weight = mixCounts[t] / totalMix;
+      precioPromedioCarton += weight * (Number(settings?.precios?.[t]?.carton) || 0);
+    }
+  } else {
+    const sumPrices = EGG_TYPES.reduce((sum, t) => sum + (Number(settings?.precios?.[t]?.carton) || 0), 0);
+    precioPromedioCarton = sumPrices / EGG_TYPES.length;
+  }
+
+  const margenContribucionCarton = precioPromedioCarton - costoSeparadorPorCarton;
+
+  const peCartonesDia = margenContribucionCarton > 0
+    ? totalCostosFijosYAlimentoDiario / margenContribucionCarton
+    : 0;
+  const peCajasDia = peCartonesDia / cartonesPorCaja;
+
+  const peOperativoCartonesDia = margenContribucionCarton > 0
+    ? totalCostosCajaDiario / margenContribucionCarton
+    : 0;
+  const peOperativoCajasDia = peOperativoCartonesDia / cartonesPorCaja;
+
+  // Producción diaria real promedio (últimos 30 días con registro)
+  const dailySummaries = getDailyProductionSummaries(productions, settings);
+  const recentDays = dailySummaries.slice(0, 30);
+  const promedioRealCartonesDia = recentDays.length > 0
+    ? recentDays.reduce((s, d) => s + d.totalCartones, 0) / recentDays.length
+    : 0;
+  const promedioRealCajasDia = promedioRealCartonesDia / cartonesPorCaja;
+
+  const todayISO = getTodayISO();
+  const todaySummary = dailySummaries.find((d) => d.fecha === todayISO);
+  const hoyCartones = todaySummary ? todaySummary.totalCartones : 0;
+
+  return {
+    alimentoDiario,
+    alimentoMensual,
+    fijosOperativosDiarios,
+    fijosOperativosMensuales,
+    depreciacionDiaria,
+    depreciacionMensual,
+    amortizacionLoteDiaria,
+    amortizacionLoteMensual,
+    costoSeparadorPorCarton,
+    totalCostosFijosYAlimentoDiario,
+    totalCostosCajaDiario,
+    totalMensualCompleto: (totalCostosFijosYAlimentoDiario * 30),
+    precioPromedioCarton,
+    mixSource,
+    margenContribucionCarton,
+    peCartonesDia,
+    peCajasDia,
+    peCartonesSemana: peCartonesDia * 7,
+    peCajasSemana: peCajasDia * 7,
+    peOperativoCartonesDia,
+    peOperativoCajasDia,
+    promedioRealCartonesDia,
+    promedioRealCajasDia,
+    hoyCartones,
+    diasAnalizados: recentDays.length,
+    diferenciaVsEquilibrio: promedioRealCartonesDia - peCartonesDia
+  };
+}

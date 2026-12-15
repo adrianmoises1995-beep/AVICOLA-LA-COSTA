@@ -1,0 +1,881 @@
+import { store, EGG_TYPES } from './store.js';
+import {
+  calculateInventory,
+  calculateClientBalances,
+  calculateCashFlow,
+  calculateBreakEven,
+  getEquivalencias,
+  formatCajasYCartones,
+  formatShortDateES,
+  shiftPeriodAnchor,
+  getTodayISO
+} from './calculations.js';
+import {
+  escapeHtml,
+  formatMoney,
+  formatBs,
+  formatNumber,
+  showToast,
+  openModal,
+  closeModal
+} from './ui-helpers.js';
+
+export function renderVentasView(container, state, uiState) {
+  const { settings, sales, clients } = state;
+  const inv = calculateInventory(state);
+  const eq = getEquivalencias(settings);
+  const { clientesConSaldo, totalPorCobrar, totalCobrado } = calculateClientBalances(clients, sales);
+  const todayISO = getTodayISO();
+
+  if (!uiState.saleSubTab) uiState.saleSubTab = 'despacho'; // 'despacho' | 'clientes'
+  if (!uiState.saleFecha) uiState.saleFecha = todayISO;
+  if (!uiState.saleTipo) uiState.saleTipo = 'Extra';
+  if (!uiState.saleUnidad) uiState.saleUnidad = 'carton'; // 'carton' | 'caja'
+  if (uiState.saleCantidad === undefined) uiState.saleCantidad = 1;
+  if (!uiState.saleEstado) uiState.saleEstado = 'Pendiente';
+  if (!uiState.salesFilter) uiState.salesFilter = 'Pendiente'; // 'Pendiente' | 'Pagado' | 'Todas'
+  if (uiState.salesSearch === undefined) uiState.salesSearch = '';
+
+  const configuredPrice = Number(settings?.precios?.[uiState.saleTipo]?.[uiState.saleUnidad]) || 0;
+  if (!uiState.salePrecioEdited) {
+    uiState.salePrecioManual = configuredPrice;
+  }
+  const defaultBcv = Number(settings?.tasaBCV) || 939.32;
+  if (!uiState.saleTasaEdited) {
+    uiState.saleTasaBCV = defaultBcv;
+  }
+
+  const stockTipoCartones = inv.byType[uiState.saleTipo]?.disponibleCartones || 0;
+  const cantCartonesVenta = uiState.saleUnidad === 'caja'
+    ? (Number(uiState.saleCantidad) || 0) * eq.cartonesPorCaja
+    : (Number(uiState.saleCantidad) || 0);
+  const stockRestanteCartones = Math.round((stockTipoCartones - cantCartonesVenta) * 100) / 100;
+  const totalVentaCalc = (Number(uiState.saleCantidad) || 0) * (Number(uiState.salePrecioManual) || 0);
+  const tasaActual = Number(uiState.saleTasaBCV) || defaultBcv;
+
+  const pendingCount = sales.filter((s) => s.estado !== 'Pagado').length;
+
+  const filteredSales = [...sales]
+    .filter((s) => {
+      if (uiState.salesFilter === 'Pendiente' && s.estado === 'Pagado') return false;
+      if (uiState.salesFilter === 'Pagado' && s.estado !== 'Pagado') return false;
+      if (uiState.salesSearch.trim()) {
+        const q = uiState.salesSearch.trim().toLowerCase();
+        return (s.clienteNombre || '').toLowerCase().includes(q) || (s.tipoHuevo || '').toLowerCase().includes(q);
+      }
+      return true;
+    })
+    .sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+  container.innerHTML = `
+    <div class="kpi-strip-2">
+      <div class="kpi-mini kpi-amber">
+        <span class="muted small">⏳ Por Cobrar (Me deben)</span>
+        <strong>${formatMoney(totalPorCobrar, settings)}</strong>
+        <small>${pendingCount} venta(s) pendiente(s)</small>
+      </div>
+      <div class="kpi-mini kpi-green">
+        <span class="muted small">✅ Total Cobrado (Histórico)</span>
+        <strong>${formatMoney(totalCobrado, settings)}</strong>
+        <small>Stock: ${formatNumber(inv.totalDisponibleCartones, 1)} cart.</small>
+      </div>
+    </div>
+
+    <div class="segmented-pills two-cols">
+      <button type="button" class="seg-btn ${uiState.saleSubTab === 'despacho' ? 'active' : ''}" data-sale-subtab="despacho">
+        <strong>🚚 Despachos y Cobros</strong>
+      </button>
+      <button type="button" class="seg-btn ${uiState.saleSubTab === 'clientes' ? 'active' : ''}" data-sale-subtab="clientes">
+        <strong>👥 Clientes (${clientesConSaldo.length})</strong>
+      </button>
+    </div>
+
+    ${uiState.saleSubTab === 'despacho' ? `
+      <section class="card form-card">
+        <div class="card-head">
+          <div>
+            <h2>🚚 Nueva Venta / Despacho</h2>
+            <p class="muted">Descuenta automáticamente del inventario disponible</p>
+          </div>
+        </div>
+
+        <form id="form-venta">
+          <div class="form-row-2">
+            <div class="field">
+              <span>Cliente</span>
+              <div class="input-with-btn">
+                <select id="sale-cliente" required>
+                  <option value="">-- Selecciona un cliente --</option>
+                  ${clientesConSaldo.filter((c) => !c.isAdHoc).map((c) => `
+                    <option value="${escapeHtml(c.id)}" ${uiState.saleClienteId === c.id ? 'selected' : ''}>
+                      ${escapeHtml(c.nombre)}${c.saldoPendiente > 0 ? ` (Debe ${formatMoney(c.saldoPendiente, settings)})` : ''}
+                    </option>
+                  `).join('')}
+                  <option value="__general__" ${uiState.saleClienteId === '__general__' ? 'selected' : ''}>Venta Mostrador / Contado</option>
+                </select>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-quick-client">+ Nuevo</button>
+              </div>
+            </div>
+            <label class="field">
+              <span>Fecha de despacho</span>
+              <input type="date" id="sale-fecha" value="${escapeHtml(uiState.saleFecha)}" required />
+            </label>
+          </div>
+
+          <div class="field">
+            <span>Tipo de huevo (toca para elegir y ver stock)</span>
+            <div class="segmented-pills four-cols">
+              ${EGG_TYPES.map((t) => {
+                const disp = inv.byType[t].disponibleCartones;
+                return `
+                  <button type="button" class="seg-btn ${uiState.saleTipo === t ? 'active' : ''}" data-sale-tipo="${t}">
+                    <strong>${t}</strong>
+                    <small class="${disp <= 0 ? 'text-red' : ''}">${formatNumber(disp, 1)} cart.</small>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </div>
+
+          <div class="form-row-3">
+            <div class="field">
+              <span>Unidad</span>
+              <div class="segmented-pills two-cols">
+                <button type="button" class="seg-btn ${uiState.saleUnidad === 'carton' ? 'active' : ''}" data-sale-unidad="carton">
+                  <strong>Cartón</strong>
+                </button>
+                <button type="button" class="seg-btn ${uiState.saleUnidad === 'caja' ? 'active' : ''}" data-sale-unidad="caja">
+                  <strong>Caja (${eq.cartonesPorCaja})</strong>
+                </button>
+              </div>
+            </div>
+
+            <div class="field">
+              <span>Cantidad</span>
+              <div class="stepper">
+                <button type="button" class="step-btn" id="sale-qty-minus">−</button>
+                <input type="number" id="sale-cantidad" min="0.5" step="0.5" inputmode="decimal" value="${uiState.saleCantidad}" required />
+                <button type="button" class="step-btn" id="sale-qty-plus">+</button>
+              </div>
+            </div>
+
+            <label class="field">
+              <span>Precio unitario (USD)</span>
+              <input type="number" id="sale-precio" min="0" step="any" inputmode="decimal" value="${uiState.salePrecioManual}" required />
+            </label>
+          </div>
+
+          <div class="form-row-2">
+            <label class="field">
+              <span>Tasa BCV del día (Bs. / $)</span>
+              <input type="number" id="sale-tasa-bcv" min="0.01" step="0.01" inputmode="decimal" value="${tasaActual}" required />
+            </label>
+            <label class="field">
+              <span>Nota / Detalle (opcional)</span>
+              <input type="text" id="sale-notas" placeholder="Ej: Entregado en tienda, pago móvil BCV" value="${escapeHtml(uiState.saleNotas || '')}" />
+            </label>
+          </div>
+
+          <div class="stock-guard ${stockRestanteCartones < 0 ? 'guard-warn' : 'guard-ok'}" id="sale-stock-guard">
+            <div>
+              <span class="small">Stock Tipo ${uiState.saleTipo}: <strong>${formatCajasYCartones(stockTipoCartones, settings, true)}</strong></span>
+              <br>
+              <span class="small">Quedará después de vender: <strong id="guard-rem">${formatCajasYCartones(stockRestanteCartones, settings, true)} (${formatNumber(stockRestanteCartones, 1)} cart.)</strong></span>
+              ${stockRestanteCartones < 0 ? `<div class="small text-red"><strong>⚠️ Aviso:</strong> supera el stock registrado en sistema.</div>` : ''}
+            </div>
+            <div class="text-right">
+              <span class="small muted">Total Venta</span>
+              <div class="total-big" id="sale-total-display">${formatMoney(totalVentaCalc, settings)}</div>
+              <div class="small muted" id="sale-total-bs-display">${formatBs(totalVentaCalc, tasaActual)}</div>
+            </div>
+          </div>
+
+          <div class="field">
+            <span>Estado de cobro inicial</span>
+            <div class="segmented-pills two-cols">
+              <button type="button" class="seg-btn ${uiState.saleEstado === 'Pendiente' ? 'active' : ''}" data-sale-estado="Pendiente">
+                <strong>⏳ Pendiente</strong>
+              </button>
+              <button type="button" class="seg-btn ${uiState.saleEstado === 'Pagado' ? 'active' : ''}" data-sale-estado="Pagado">
+                <strong>✅ Pagado</strong>
+              </button>
+            </div>
+          </div>
+
+          <button type="submit" class="btn btn-primary btn-lg btn-block">
+            ${uiState.saleEstado === 'Pagado' ? '✅ Registrar Venta Cobrada y Descontar' : '⏳ Registrar Despacho Pendiente de Cobro'}
+          </button>
+        </form>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h3>💰 Control de Ventas y Cobros</h3>
+        </div>
+
+        <div class="filter-bar">
+          <div class="segmented-pills three-cols">
+            <button type="button" class="seg-btn ${uiState.salesFilter === 'Pendiente' ? 'active' : ''}" data-sales-filter="Pendiente">
+              <strong>Pendientes (${pendingCount})</strong>
+            </button>
+            <button type="button" class="seg-btn ${uiState.salesFilter === 'Pagado' ? 'active' : ''}" data-sales-filter="Pagado">
+              <strong>Pagadas</strong>
+            </button>
+            <button type="button" class="seg-btn ${uiState.salesFilter === 'Todas' ? 'active' : ''}" data-sales-filter="Todas">
+              <strong>Todas</strong>
+            </button>
+          </div>
+          <input type="search" id="sales-search" placeholder="🔍 Buscar por cliente o tipo de huevo..." value="${escapeHtml(uiState.salesSearch)}" />
+        </div>
+
+        ${filteredSales.length === 0 ? `
+          <p class="empty-state">No hay ventas en este filtro.</p>
+        ` : `
+          <div class="list-stack">
+            ${filteredSales.slice(0, 40).map((s) => `
+              <div class="list-item sale-item ${s.estado === 'Pagado' ? 'sale-paid' : 'sale-pending'}">
+                <div class="list-item-main">
+                  <div class="list-title">
+                    <strong>${escapeHtml(s.clienteNombre || 'Cliente General')}</strong>
+                    <span class="badge ${s.estado === 'Pagado' ? 'badge-green' : 'badge-amber'}">
+                      ${s.estado === 'Pagado' ? '✅ Pagado' : '⏳ Pendiente'}
+                    </span>
+                  </div>
+                  <div class="list-sub">
+                    ${formatShortDateES(s.fecha)} · <strong>${s.cantidad} ${s.unidad}(s)</strong> Tipo ${s.tipoHuevo} (${formatNumber(s.totalCartones, 1)} cart.) · <strong>${formatMoney(s.totalVenta, settings)}</strong>
+                    ${s.tasaBCV ? `<br><small class="muted">${formatBs(s.totalVenta, s.tasaBCV)} · Dólar BCV: ${formatNumber(s.tasaBCV, 2)}</small>` : ''}
+                  </div>
+                  ${s.estado === 'Pagado' && s.fechaCobro ? `<div class="list-note text-green">Cobrado el ${formatShortDateES(s.fechaCobro)}</div>` : ''}
+                  ${s.notas ? `<div class="list-note">📝 ${escapeHtml(s.notas)}</div>` : ''}
+                </div>
+                <div class="list-actions">
+                  ${s.estado !== 'Pagado' ? `
+                    <button type="button" class="btn btn-pay" data-pay-sale="${escapeHtml(s.id)}">
+                      💰 Pagar
+                    </button>
+                  ` : ''}
+                  <button type="button" class="btn btn-ghost-danger btn-sm" data-del-sale="${escapeHtml(s.id)}" title="Eliminar venta">🗑️</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `}
+      </section>
+    ` : `
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>👥 Directorio de Clientes</h2>
+            <p class="muted">Historial de compras y saldo pendiente por persona</p>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-add-client-dir">+ Nuevo Cliente</button>
+        </div>
+
+        ${clientesConSaldo.length === 0 ? `
+          <p class="empty-state">Aún no has agregado clientes. Toca "+ Nuevo Cliente" para registrar el primero.</p>
+        ` : `
+          <div class="list-stack">
+            ${clientesConSaldo.map((c) => `
+              <div class="client-card">
+                <div class="client-top">
+                  <div>
+                    <strong class="client-name">${escapeHtml(c.nombre)}</strong>
+                    ${c.telefono ? `<div class="small muted">📱 ${escapeHtml(c.telefono)}</div>` : ''}
+                    ${c.notas ? `<div class="small muted">${escapeHtml(c.notas)}</div>` : ''}
+                  </div>
+                  <div class="text-right">
+                    ${c.saldoPendiente > 0 ? `
+                      <span class="badge badge-red">Debe ${formatMoney(c.saldoPendiente, settings)}</span>
+                    ` : `
+                      <span class="badge badge-green">Al día</span>
+                    `}
+                    <div class="small muted mt-xs">${c.comprasCount} compra(s) · Total ${formatMoney(c.totalComprado, settings)}</div>
+                  </div>
+                </div>
+                <div class="client-actions">
+                  ${c.telefono ? `
+                    <a class="btn btn-secondary btn-sm" href="tel:${escapeHtml(c.telefono)}">📞 Llamar</a>
+                    <a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="https://wa.me/${escapeHtml(c.telefono.replace(/\D/g, ''))}">💬 WhatsApp</a>
+                  ` : ''}
+                  <button type="button" class="btn btn-secondary btn-sm" data-client-history="${escapeHtml(c.id)}">📋 Ver Historial</button>
+                  ${!c.isAdHoc ? `<button type="button" class="btn btn-ghost-danger btn-sm" data-del-client="${escapeHtml(c.id)}">🗑️</button>` : ''}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `}
+      </section>
+    `}
+  `;
+
+  // Sub-tab switch
+  container.querySelectorAll('[data-sale-subtab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      uiState.saleSubTab = btn.dataset.saleSubtab;
+      renderVentasView(container, store.getSnapshot(), uiState);
+    });
+  });
+
+  // Quick client modal
+  const openNewClientModal = () => {
+    openModal('Nuevo Cliente', `
+      <form id="modal-client-form" class="modal-form">
+        <label class="field">
+          <span>Nombre completo o negocio *</span>
+          <input type="text" id="mc-nombre" placeholder="Ej: Tienda Don Carlos" required />
+        </label>
+        <label class="field">
+          <span>Teléfono / WhatsApp</span>
+          <input type="tel" id="mc-tel" placeholder="Ej: 3001234567" />
+        </label>
+        <label class="field">
+          <span>Dirección o nota (opcional)</span>
+          <input type="text" id="mc-notas" placeholder="Ej: Entrega los martes y viernes" />
+        </label>
+        <button type="submit" class="btn btn-primary btn-lg btn-block">💾 Guardar Cliente</button>
+      </form>
+    `, (sheet) => {
+      sheet.querySelector('#mc-nombre')?.focus();
+      sheet.querySelector('#modal-client-form')?.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const nombre = sheet.querySelector('#mc-nombre').value.trim();
+        if (!nombre) return;
+        const saved = await store.addOrUpdateClient({
+          nombre,
+          telefono: sheet.querySelector('#mc-tel').value.trim(),
+          notas: sheet.querySelector('#mc-notas').value.trim()
+        });
+        uiState.saleClienteId = saved.id;
+        closeModal();
+        showToast(`Cliente agregado: ${nombre}`);
+      });
+    });
+  };
+
+  container.querySelector('#btn-quick-client')?.addEventListener('click', openNewClientModal);
+  container.querySelector('#btn-add-client-dir')?.addEventListener('click', openNewClientModal);
+
+  // Despacho form bindings
+  container.querySelector('#sale-cliente')?.addEventListener('change', (e) => {
+    uiState.saleClienteId = e.target.value;
+  });
+  container.querySelector('#sale-fecha')?.addEventListener('change', (e) => {
+    uiState.saleFecha = e.target.value;
+  });
+  container.querySelector('#sale-notas')?.addEventListener('input', (e) => {
+    uiState.saleNotas = e.target.value;
+  });
+
+  container.querySelectorAll('[data-sale-tipo]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      uiState.saleTipo = btn.dataset.saleTipo;
+      uiState.salePrecioEdited = false;
+      uiState.salePrecioManual = Number(settings?.precios?.[uiState.saleTipo]?.[uiState.saleUnidad]) || 0;
+      renderVentasView(container, store.getSnapshot(), uiState);
+    });
+  });
+
+  container.querySelectorAll('[data-sale-unidad]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      uiState.saleUnidad = btn.dataset.saleUnidad;
+      uiState.salePrecioEdited = false;
+      uiState.salePrecioManual = Number(settings?.precios?.[uiState.saleTipo]?.[uiState.saleUnidad]) || 0;
+      renderVentasView(container, store.getSnapshot(), uiState);
+    });
+  });
+
+  container.querySelectorAll('[data-sale-estado]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      uiState.saleEstado = btn.dataset.saleEstado;
+      renderVentasView(container, store.getSnapshot(), uiState);
+    });
+  });
+
+  const updateSaleLiveUI = () => {
+    const qty = Number(uiState.saleCantidad) || 0;
+    const price = Number(uiState.salePrecioManual) || 0;
+    const tasa = Number(uiState.saleTasaBCV) || defaultBcv;
+    const totalUsd = qty * price;
+    const totalEl = container.querySelector('#sale-total-display');
+    const bsEl = container.querySelector('#sale-total-bs-display');
+    if (totalEl) totalEl.textContent = formatMoney(totalUsd, settings);
+    if (bsEl) bsEl.textContent = formatBs(totalUsd, tasa);
+    const cartSold = uiState.saleUnidad === 'caja' ? qty * eq.cartonesPorCaja : qty;
+    const rem = Math.round((stockTipoCartones - cartSold) * 100) / 100;
+    const remEl = container.querySelector('#guard-rem');
+    if (remEl) remEl.textContent = `${formatCajasYCartones(rem, settings, true)} (${formatNumber(rem, 1)} cart.)`;
+    const guardBox = container.querySelector('#sale-stock-guard');
+    if (guardBox) {
+      guardBox.classList.toggle('guard-warn', rem < 0);
+      guardBox.classList.toggle('guard-ok', rem >= 0);
+    }
+  };
+
+  container.querySelector('#sale-qty-minus')?.addEventListener('click', () => {
+    uiState.saleCantidad = Math.max(0.5, (Number(uiState.saleCantidad) || 1) - 1);
+    const inp = container.querySelector('#sale-cantidad');
+    if (inp) inp.value = uiState.saleCantidad;
+    updateSaleLiveUI();
+  });
+
+  container.querySelector('#sale-qty-plus')?.addEventListener('click', () => {
+    uiState.saleCantidad = (Number(uiState.saleCantidad) || 0) + 1;
+    const inp = container.querySelector('#sale-cantidad');
+    if (inp) inp.value = uiState.saleCantidad;
+    updateSaleLiveUI();
+  });
+
+  container.querySelector('#sale-cantidad')?.addEventListener('input', (e) => {
+    uiState.saleCantidad = Math.max(0, Number(e.target.value) || 0);
+    updateSaleLiveUI();
+  });
+
+  container.querySelector('#sale-precio')?.addEventListener('input', (e) => {
+    uiState.salePrecioEdited = true;
+    uiState.salePrecioManual = Math.max(0, Number(e.target.value) || 0);
+    updateSaleLiveUI();
+  });
+
+  container.querySelector('#sale-tasa-bcv')?.addEventListener('input', (e) => {
+    uiState.saleTasaEdited = true;
+    uiState.saleTasaBCV = Math.max(0, Number(e.target.value) || 0);
+    updateSaleLiveUI();
+  });
+
+  container.querySelector('#form-venta')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const clienteId = container.querySelector('#sale-cliente').value;
+    if (!clienteId) {
+      showToast('Selecciona un cliente o "Venta Mostrador".', 'error');
+      return;
+    }
+    const qty = Number(uiState.saleCantidad) || 0;
+    const price = Number(uiState.salePrecioManual) || 0;
+    const tasaSold = Number(uiState.saleTasaBCV) || defaultBcv;
+    if (qty <= 0) {
+      showToast('La cantidad debe ser mayor a 0.', 'error');
+      return;
+    }
+
+    const clientObj = clientesConSaldo.find((c) => c.id === clienteId);
+    const clienteNombre = clienteId === '__general__' ? 'Venta Mostrador' : (clientObj?.nombre || 'Cliente');
+    const totalCartones = uiState.saleUnidad === 'caja' ? qty * eq.cartonesPorCaja : qty;
+    const totalHuevos = Math.round(totalCartones * eq.huevosPorCarton);
+    const totalVenta = Math.round(qty * price * 100) / 100;
+    const totalBs = Math.round(totalVenta * tasaSold * 100) / 100;
+    const fecha = container.querySelector('#sale-fecha').value || todayISO;
+
+    await store.addSale({
+      fecha,
+      clienteId,
+      clienteNombre,
+      tipoHuevo: uiState.saleTipo,
+      unidad: uiState.saleUnidad,
+      cantidad: qty,
+      totalCartones,
+      totalHuevos,
+      precioUnitario: price,
+      totalVenta,
+      tasaBCV: tasaSold,
+      totalBs,
+      estado: uiState.saleEstado,
+      fechaCobro: uiState.saleEstado === 'Pagado' ? fecha : null,
+      notas: (uiState.saleNotas || '').trim()
+    });
+
+    uiState.saleCantidad = 1;
+    uiState.saleNotas = '';
+    uiState.salePrecioEdited = false;
+    uiState.saleTasaEdited = false;
+    showToast(`Venta registrada (-${formatNumber(totalCartones, 1)} cart. de stock ${uiState.saleTipo})`);
+  });
+
+  // Sales list filters & actions
+  container.querySelectorAll('[data-sales-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      uiState.salesFilter = btn.dataset.salesFilter;
+      renderVentasView(container, store.getSnapshot(), uiState);
+    });
+  });
+
+  container.querySelector('#sales-search')?.addEventListener('input', (e) => {
+    uiState.salesSearch = e.target.value;
+    renderVentasView(container, store.getSnapshot(), uiState);
+    const input = container.querySelector('#sales-search');
+    if (input) {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+  });
+
+  container.querySelectorAll('[data-pay-sale]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await store.markSalePaid(btn.dataset.paySale, getTodayISO());
+      showToast('¡Cobro registrado! Sumado a ingresos reales.');
+    });
+  });
+
+  container.querySelectorAll('[data-del-sale]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (confirm('¿Eliminar esta venta? Los huevos volverán al stock disponible.')) {
+        await store.deleteSale(btn.dataset.delSale);
+        showToast('Venta eliminada');
+      }
+    });
+  });
+
+  // Client directory actions
+  container.querySelectorAll('[data-client-history]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const cid = btn.dataset.clientHistory;
+      const c = clientesConSaldo.find((x) => x.id === cid);
+      if (!c) return;
+      openModal(`Historial: ${c.nombre}`, `
+        <div class="kpi-strip-2 mb-sm">
+          <div class="kpi-mini">
+            <span class="small muted">Total Comprado</span>
+            <strong>${formatMoney(c.totalComprado, settings)}</strong>
+          </div>
+          <div class="kpi-mini ${c.saldoPendiente > 0 ? 'kpi-amber' : 'kpi-green'}">
+            <span class="small muted">Saldo Pendiente</span>
+            <strong>${formatMoney(c.saldoPendiente, settings)}</strong>
+          </div>
+        </div>
+        ${c.ventas.length === 0 ? '<p class="empty-state">Este cliente aún no tiene compras.</p>' : `
+          <div class="list-stack">
+            ${c.ventas.map((v) => `
+              <div class="list-item">
+                <div class="list-item-main">
+                  <div class="list-title">
+                    <strong>${formatShortDateES(v.fecha)}</strong> · ${v.cantidad} ${v.unidad}(s) ${v.tipoHuevo}
+                    <span class="badge ${v.estado === 'Pagado' ? 'badge-green' : 'badge-amber'}">${v.estado}</span>
+                  </div>
+                  <div class="list-sub">Total: <strong>${formatMoney(v.totalVenta, settings)}</strong>${v.fechaCobro ? ` · Cobrado ${formatShortDateES(v.fechaCobro)}` : ''}</div>
+                </div>
+                ${v.estado !== 'Pagado' ? `<button type="button" class="btn btn-pay btn-sm" data-modal-pay="${escapeHtml(v.id)}">💰 Pagar</button>` : ''}
+              </div>
+            `).join('')}
+          </div>
+        `}
+      `, (sheet) => {
+        sheet.querySelectorAll('[data-modal-pay]').forEach((pbtn) => {
+          pbtn.addEventListener('click', async () => {
+            await store.markSalePaid(pbtn.dataset.modalPay, getTodayISO());
+            closeModal();
+            showToast('¡Cobro registrado!');
+          });
+        });
+      });
+    });
+  });
+
+  container.querySelectorAll('[data-del-client]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (confirm('¿Eliminar este cliente del directorio? Sus ventas pasadas se conservarán en el historial.')) {
+        await store.deleteClient(btn.dataset.delClient);
+        showToast('Cliente eliminado');
+      }
+    });
+  });
+}
+
+export function renderFinanzasView(container, state, uiState) {
+  const { settings } = state;
+  const ec = settings.estructuraCostos || {};
+  const todayISO = getTodayISO();
+
+  if (!uiState.finPeriodType) uiState.finPeriodType = 'semana'; // 'semana' | 'quincena' | 'mes'
+  if (!uiState.finAnchorDate) uiState.finAnchorDate = todayISO;
+
+  const cf = calculateCashFlow(state, uiState.finPeriodType, uiState.finAnchorDate);
+  const be = calculateBreakEven(state);
+
+  const maxBar = Math.max(be.peCartonesDia, be.promedioRealCartonesDia, be.hoyCartones, 1);
+  const pctReal = Math.min(100, (be.promedioRealCartonesDia / maxBar) * 100);
+  const pctPE = Math.min(100, (be.peCartonesDia / maxBar) * 100);
+  const pctPEOp = Math.min(100, (be.peOperativoCartonesDia / maxBar) * 100);
+
+  container.innerHTML = `
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>💼 Flujo de Caja y Rentabilidad Real</h2>
+          <p class="muted">${escapeHtml(cf.period.label)}</p>
+        </div>
+      </div>
+
+      <div class="segmented-pills three-cols">
+        <button type="button" class="seg-btn ${uiState.finPeriodType === 'semana' ? 'active' : ''}" data-period-type="semana">
+          <strong>Semana</strong>
+        </button>
+        <button type="button" class="seg-btn ${uiState.finPeriodType === 'quincena' ? 'active' : ''}" data-period-type="quincena">
+          <strong>Quincena</strong>
+        </button>
+        <button type="button" class="seg-btn ${uiState.finPeriodType === 'mes' ? 'active' : ''}" data-period-type="mes">
+          <strong>Mes</strong>
+        </button>
+      </div>
+
+      <div class="period-nav mt-sm">
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-period-prev">← Anterior</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-period-today">Hoy</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-period-next">Siguiente →</button>
+      </div>
+
+      <div class="finance-kpi-grid mt-sm">
+        <div class="fin-card fin-green">
+          <span class="fin-label">💵 Cuánto he cobrado</span>
+          <strong class="fin-value">${formatMoney(cf.totalCobrado, settings)}</strong>
+          <small>${settings.tasaBCV ? `${formatBs(cf.totalCobrado, settings.tasaBCV)} · ` : ''}${cf.ventasCobradasCount} cobro(s) recibido(s)</small>
+        </div>
+
+        <div class="fin-card fin-amber">
+          <span class="fin-label">⏳ Cuánto me deben (Total)</span>
+          <strong class="fin-value">${formatMoney(cf.totalPorCobrarGlobal, settings)}</strong>
+          <small>${settings.tasaBCV ? `${formatBs(cf.totalPorCobrarGlobal, settings.tasaBCV)} · ` : ''}${cf.deudores.length} deudor(es)</small>
+        </div>
+
+        <div class="fin-card fin-red">
+          <span class="fin-label">📉 Cuánto he invertido</span>
+          <strong class="fin-value">${formatMoney(cf.totalInvertido, settings)}</strong>
+          <small>
+            Alim: ${formatMoney(cf.inversionPorCategoria.Alimento, settings)} ·
+            Sep: ${formatMoney(cf.inversionPorCategoria.Separadores, settings)} ·
+            M.O.: ${formatMoney(cf.inversionPorCategoria['Mano de obra'], settings)} ·
+            Otros: ${formatMoney(cf.inversionPorCategoria.Otros, settings)}
+          </small>
+        </div>
+
+        <div class="fin-card ${cf.utilidadNetaReal >= 0 ? 'fin-net-pos' : 'fin-net-neg'}">
+          <span class="fin-label">📈 Utilidad Neta Real</span>
+          <strong class="fin-value">${formatMoney(cf.utilidadNetaReal, settings)}</strong>
+          <small>${settings.tasaBCV ? `${formatBs(cf.utilidadNetaReal, settings.tasaBCV)} · ` : ''}Cobrado − Invertido (${cf.margenNeto.toFixed(1)}% margen)</small>
+        </div>
+      </div>
+    </section>
+
+    ${cf.deudores.length > 0 ? `
+      <section class="card">
+        <div class="card-head">
+          <h3>🧾 Lista de Deudores Activos</h3>
+          <span class="badge badge-amber">${formatMoney(cf.totalPorCobrarGlobal, settings)}</span>
+        </div>
+        <div class="list-stack">
+          ${cf.deudores.map((d) => `
+            <div class="list-item">
+              <div class="list-item-main">
+                <div class="list-title">
+                  <strong>${escapeHtml(d.nombre)}</strong>
+                  <span class="text-red"><strong>${formatMoney(d.saldoPendiente, settings)}</strong></span>
+                </div>
+                <div class="list-sub">${d.pendientesCount} factura(s) pendiente(s)${d.telefono ? ` · 📱 ${escapeHtml(d.telefono)}` : ''}</div>
+              </div>
+              <button type="button" class="btn btn-pay btn-sm" data-pay-debtor="${escapeHtml(d.id)}">💰 Cobrar 1ra</button>
+            </div>
+          `).join('')}
+        </div>
+      </section>
+    ` : ''}
+
+    <section class="card">
+      <div class="card-head">
+        <h3>📋 Movimientos del Período</h3>
+      </div>
+      ${cf.movimientos.length === 0 ? `
+        <p class="empty-state">No hay cobros ni gastos registrados en este período.</p>
+      ` : `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Fecha</th>
+                <th>Tipo / Categoría</th>
+                <th>Detalle</th>
+                <th class="text-right">Monto</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${cf.movimientos.map((m) => `
+                <tr>
+                  <td>${formatShortDateES(m.fecha)}</td>
+                  <td><span class="badge ${m.tipo === 'Ingreso' ? 'badge-green' : 'badge-neutral'}">${escapeHtml(m.categoria)}</span></td>
+                  <td class="small">${escapeHtml(m.detalle)}</td>
+                  <td class="text-right ${m.monto >= 0 ? 'text-green' : 'text-red'}"><strong>${formatMoney(m.monto, settings)}</strong></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      `}
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h3>⚖️ Punto de Equilibrio vs Producción Real</h3>
+          <p class="muted small">Precio promedio ponderado: ${formatMoney(be.precioPromedioCarton, settings)}/cartón (según ${be.mixSource})</p>
+        </div>
+      </div>
+
+      <div class="breakeven-hero ${be.diferenciaVsEquilibrio >= 0 ? 'be-ok' : 'be-warn'}">
+        <div>
+          <span class="small muted">Mínimo diario necesario (Contable completo)</span>
+          <div class="be-big">${formatNumber(be.peCartonesDia, 1)} cartones / día</div>
+          <div class="small">Equivale a <strong>${formatNumber(be.peCajasDia, 2)} cajas/día</strong> (${formatNumber(be.peCajasSemana, 1)} cajas/semana)</div>
+        </div>
+        <div class="text-right">
+          <span class="small muted">Producción promedio real (${be.diasAnalizados} días)</span>
+          <div class="be-big">${formatNumber(be.promedioRealCartonesDia, 1)} cartones / día</div>
+          <div class="small ${be.diferenciaVsEquilibrio >= 0 ? 'text-green' : 'text-red'}">
+            <strong>${be.diferenciaVsEquilibrio >= 0 ? '✅ +' : '⚠️ '}${formatNumber(be.diferenciaVsEquilibrio, 1)} cart./día</strong> vs equilibrio
+          </div>
+        </div>
+      </div>
+
+      <div class="be-chart">
+        <div class="be-bar-row">
+          <div class="be-bar-label">
+            <span>🥚 Producción Real Promedio</span>
+            <strong>${formatNumber(be.promedioRealCartonesDia, 1)} cart./día (${formatNumber(be.promedioRealCajasDia, 2)} cajas)</strong>
+          </div>
+          <div class="be-track"><div class="be-fill be-fill-real" style="width:${pctReal}%"></div></div>
+        </div>
+        <div class="be-bar-row">
+          <div class="be-bar-label">
+            <span>⚖️ Equilibrio Contable (c/ Depreciación + Lote)</span>
+            <strong>${formatNumber(be.peCartonesDia, 1)} cart./día (${formatNumber(be.peCajasDia, 2)} cajas)</strong>
+          </div>
+          <div class="be-track"><div class="be-fill be-fill-pe" style="width:${pctPE}%"></div></div>
+        </div>
+        <div class="be-bar-row">
+          <div class="be-bar-label">
+            <span>💵 Equilibrio Operativo (Solo Caja)</span>
+            <strong>${formatNumber(be.peOperativoCartonesDia, 1)} cart./día (${formatNumber(be.peOperativoCajasDia, 2)} cajas)</strong>
+          </div>
+          <div class="be-track"><div class="be-fill be-fill-op" style="width:${pctPEOp}%"></div></div>
+        </div>
+      </div>
+
+      <div class="cost-breakdown-grid mt-sm">
+        <div class="cost-pill"><span>Alimento diario</span><strong>${formatMoney(be.alimentoDiario, settings)}</strong></div>
+        <div class="cost-pill"><span>Fijos diarios</span><strong>${formatMoney(be.fijosOperativosDiarios, settings)}</strong></div>
+        <div class="cost-pill"><span>Depreciación diaria</span><strong>${formatMoney(be.depreciacionDiaria, settings)}</strong></div>
+        <div class="cost-pill"><span>Amortización aves/día</span><strong>${formatMoney(be.amortizacionLoteDiaria, settings)}</strong></div>
+      </div>
+
+      <hr class="divider" />
+
+      <form id="form-estructura-costos">
+        <h4>⚙️ Configurar Estructura de Costos y Depreciación</h4>
+        <div class="form-row-3 mt-xs">
+          <label class="field">
+            <span>Sacos alimento / semana</span>
+            <input type="number" step="0.1" id="ec-sacos" value="${ec.sacosPorSemana ?? 3.5}" />
+          </label>
+          <label class="field">
+            <span>Precio por saco</span>
+            <input type="number" step="any" id="ec-precio-saco" value="${ec.precioSaco ?? 0}" />
+          </label>
+          <label class="field">
+            <span>Separador / cartón (Var.)</span>
+            <input type="number" step="any" id="ec-separador" value="${ec.costoSeparadorPorCarton ?? 0}" />
+          </label>
+        </div>
+
+        <div class="form-row-2">
+          <label class="field">
+            <span>Mano de obra mensual (Fijo)</span>
+            <input type="number" step="any" id="ec-mo" value="${ec.manoObraMensual ?? 0}" />
+          </label>
+          <label class="field">
+            <span>Gastos operativos mensuales (Luz, agua, etc.)</span>
+            <input type="number" step="any" id="ec-op" value="${ec.gastosOperativosMensuales ?? 0}" />
+          </label>
+        </div>
+
+        <div class="form-row-2">
+          <label class="field">
+            <span>Valor infraestructura y equipos</span>
+            <input type="number" step="any" id="ec-infra" value="${ec.valorInfraestructura ?? 0}" />
+          </label>
+          <label class="field">
+            <span>Vida útil infraestructura (meses)</span>
+            <input type="number" min="1" step="1" id="ec-infra-meses" value="${ec.vidaUtilInfraMeses ?? 60}" />
+          </label>
+        </div>
+
+        <div class="form-row-3">
+          <label class="field">
+            <span>Costo lote aves (220 aves)</span>
+            <input type="number" step="any" id="ec-lote" value="${ec.costoLoteAves ?? 0}" />
+          </label>
+          <label class="field">
+            <span>Valor descarte/rescate lote</span>
+            <input type="number" step="any" id="ec-rescate" value="${ec.valorRescateLote ?? 0}" />
+          </label>
+          <label class="field">
+            <span>Ciclo productivo (meses)</span>
+            <input type="number" min="1" step="1" id="ec-ciclo" value="${ec.cicloLoteMeses ?? 16}" />
+          </label>
+        </div>
+
+        <button type="submit" class="btn btn-primary btn-block">💾 Guardar Costos y Recalcular Equilibrio</button>
+      </form>
+    </section>
+  `;
+
+  container.querySelectorAll('[data-period-type]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      uiState.finPeriodType = btn.dataset.periodType;
+      renderFinanzasView(container, store.getSnapshot(), uiState);
+    });
+  });
+
+  container.querySelector('#btn-period-prev')?.addEventListener('click', () => {
+    uiState.finAnchorDate = shiftPeriodAnchor(uiState.finPeriodType, uiState.finAnchorDate, -1);
+    renderFinanzasView(container, store.getSnapshot(), uiState);
+  });
+
+  container.querySelector('#btn-period-next')?.addEventListener('click', () => {
+    uiState.finAnchorDate = shiftPeriodAnchor(uiState.finPeriodType, uiState.finAnchorDate, 1);
+    renderFinanzasView(container, store.getSnapshot(), uiState);
+  });
+
+  container.querySelector('#btn-period-today')?.addEventListener('click', () => {
+    uiState.finAnchorDate = getTodayISO();
+    renderFinanzasView(container, store.getSnapshot(), uiState);
+  });
+
+  container.querySelectorAll('[data-pay-debtor]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const debtor = cf.deudores.find((d) => d.id === btn.dataset.payDebtor);
+      const firstPending = debtor?.ventas?.find((v) => v.estado !== 'Pagado');
+      if (firstPending) {
+        await store.markSalePaid(firstPending.id, getTodayISO());
+        showToast(`Cobro registrado de ${debtor.nombre} (${formatMoney(firstPending.totalVenta, settings)})`);
+      }
+    });
+  });
+
+  container.querySelector('#form-estructura-costos')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const updated = {
+      ...settings,
+      estructuraCostos: {
+        ...ec,
+        sacosPorSemana: Number(container.querySelector('#ec-sacos').value) || 0,
+        precioSaco: Number(container.querySelector('#ec-precio-saco').value) || 0,
+        costoSeparadorPorCarton: Number(container.querySelector('#ec-separador').value) || 0,
+        manoObraMensual: Number(container.querySelector('#ec-mo').value) || 0,
+        gastosOperativosMensuales: Number(container.querySelector('#ec-op').value) || 0,
+        valorInfraestructura: Number(container.querySelector('#ec-infra').value) || 0,
+        vidaUtilInfraMeses: Math.max(1, Number(container.querySelector('#ec-infra-meses').value) || 60),
+        costoLoteAves: Number(container.querySelector('#ec-lote').value) || 0,
+        valorRescateLote: Number(container.querySelector('#ec-rescate').value) || 0,
+        cicloLoteMeses: Math.max(1, Number(container.querySelector('#ec-ciclo').value) || 16)
+      }
+    };
+    await store.saveSettings(updated);
+    showToast('Estructura de costos y punto de equilibrio actualizados');
+  });
+}

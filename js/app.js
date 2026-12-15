@@ -1,0 +1,196 @@
+import { store } from './store.js';
+import { getTotalAves } from './calculations.js';
+import { exportToExcel } from './excel-export.js';
+import { renderProduccionView, renderInsumosView } from './views-campo.js';
+import { renderVentasView, renderFinanzasView } from './views-admin.js';
+import { renderConfigView } from './views-config.js';
+import { escapeHtml } from './ui-helpers.js';
+import { syncAuthFromSettings, isSessionUnlocked, getStoredAuth } from './auth.js';
+import { renderAuthScreen, lockApp, unlockApp } from './auth-ui.js';
+
+const ROLE_STORAGE_KEY = 'avicola_leo_role_v1';
+
+const TABS = [
+  { id: 'produccion', label: 'Producción', icon: '🥚', roles: ['campo', 'all'] },
+  { id: 'insumos', label: 'Insumos', icon: '🌾', roles: ['campo', 'all'] },
+  { id: 'ventas', label: 'Ventas', icon: '🚚', roles: ['admin', 'all'] },
+  { id: 'finanzas', label: 'Finanzas', icon: '📈', roles: ['admin', 'all'] },
+  { id: 'config', label: 'Ajustes', icon: '⚙️', roles: ['campo', 'admin', 'all'] }
+];
+
+const uiState = {
+  role: localStorage.getItem(ROLE_STORAGE_KEY) || 'all', // 'campo' | 'admin' | 'all'
+  activeTab: 'produccion',
+  deferredInstallPrompt: null,
+  lastRenderedAuthState: null
+};
+
+if (uiState.role === 'admin') uiState.activeTab = 'ventas';
+
+function getVisibleTabs() {
+  return TABS.filter((t) => t.roles.includes(uiState.role));
+}
+
+function renderHeaderAndNav(state) {
+  const { settings, syncStatus, mortalities = [] } = state;
+  const totalAves = getTotalAves(settings, mortalities);
+
+  const titleEl = document.getElementById('app-farm-name');
+  const subtitleEl = document.getElementById('app-farm-sub');
+  if (titleEl) titleEl.textContent = settings.nombreGranja || 'Granja Avícola La Costa';
+  if (subtitleEl) subtitleEl.textContent = `${totalAves} aves activas · ${(settings.galpones || []).length} galpón(es)`;
+
+  // Sync badge
+  const syncBadge = document.getElementById('sync-status-badge');
+  if (syncBadge) {
+    let cls = 'sync-local';
+    let text = '📱 Modo Local';
+    if (syncStatus.mode === 'firebase') {
+      if (!syncStatus.online || syncStatus.pendingWrites) {
+        cls = 'sync-pending';
+        text = syncStatus.pendingWrites ? '⏳ Offline (Pendiente)' : '📡 Offline (Caché)';
+      } else {
+        cls = 'sync-ok';
+        text = '☁️ Sincronizado';
+      }
+    }
+    syncBadge.className = `sync-badge ${cls}`;
+    syncBadge.textContent = text;
+  }
+
+  // Role selector
+  document.querySelectorAll('[data-role-btn]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.roleBtn === uiState.role);
+  });
+
+  // Visible tabs
+  const visibleTabs = getVisibleTabs();
+  if (!visibleTabs.some((t) => t.id === uiState.activeTab)) {
+    uiState.activeTab = visibleTabs[0].id;
+  }
+
+  const navEl = document.getElementById('bottom-nav');
+  if (navEl) {
+    navEl.innerHTML = visibleTabs.map((t) => `
+      <button type="button" class="nav-tab ${t.id === uiState.activeTab ? 'active' : ''}" data-tab-id="${escapeHtml(t.id)}">
+        <span class="nav-icon">${t.icon}</span>
+        <span class="nav-label">${escapeHtml(t.label)}</span>
+      </button>
+    `).join('');
+
+    navEl.querySelectorAll('[data-tab-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        uiState.activeTab = btn.dataset.tabId;
+        renderApp(store.getSnapshot());
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
+  }
+}
+
+function renderMainContent(state) {
+  const main = document.getElementById('main-content');
+  if (!main) return;
+
+  switch (uiState.activeTab) {
+    case 'produccion':
+      renderProduccionView(main, state, uiState);
+      break;
+    case 'insumos':
+      renderInsumosView(main, state, uiState);
+      break;
+    case 'ventas':
+      renderVentasView(main, state, uiState);
+      break;
+    case 'finanzas':
+      renderFinanzasView(main, state, uiState);
+      break;
+    case 'config':
+      renderConfigView(main, state, uiState);
+      break;
+    default:
+      renderProduccionView(main, state, uiState);
+  }
+}
+
+function renderApp(state) {
+  syncAuthFromSettings(state.settings);
+
+  if (!isSessionUnlocked()) {
+    const hasAuth = Boolean(getStoredAuth(state.settings));
+    const authEl = document.getElementById('auth-screen');
+    const needsRender = !authEl || authEl.innerHTML.trim() === '' || uiState.lastRenderedAuthState !== hasAuth;
+    if (needsRender) {
+      uiState.lastRenderedAuthState = hasAuth;
+      renderAuthScreen(state, () => renderApp(store.getSnapshot()));
+    }
+    return;
+  }
+
+  document.body.classList.remove('is-locked');
+  renderHeaderAndNav(state);
+  renderMainContent(state);
+}
+
+function setupGlobalEvents() {
+  document.querySelectorAll('[data-role-btn]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      uiState.role = btn.dataset.roleBtn;
+      localStorage.setItem(ROLE_STORAGE_KEY, uiState.role);
+      const visible = getVisibleTabs();
+      if (!visible.some((t) => t.id === uiState.activeTab)) {
+        uiState.activeTab = visible[0].id;
+      }
+      renderApp(store.getSnapshot());
+    });
+  });
+
+  document.getElementById('btn-header-excel')?.addEventListener('click', () => {
+    exportToExcel(store.getSnapshot());
+  });
+
+  document.getElementById('btn-lock-app')?.addEventListener('click', () => {
+    uiState.lastRenderedAuthState = null;
+    lockApp();
+  });
+
+  // PWA Install Prompt
+  const installBtn = document.getElementById('btn-install-pwa');
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    uiState.deferredInstallPrompt = e;
+    if (installBtn) installBtn.hidden = false;
+  });
+
+  installBtn?.addEventListener('click', async () => {
+    if (!uiState.deferredInstallPrompt) return;
+    uiState.deferredInstallPrompt.prompt();
+    await uiState.deferredInstallPrompt.userChoice;
+    uiState.deferredInstallPrompt = null;
+    installBtn.hidden = true;
+  });
+
+  window.addEventListener('appinstalled', () => {
+    if (installBtn) installBtn.hidden = true;
+  });
+}
+
+function registerServiceWorker() {
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./service-worker.js').catch((err) => {
+        console.warn('No se pudo registrar el Service Worker:', err);
+      });
+    });
+  }
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+  setupGlobalEvents();
+  registerServiceWorker();
+  if (isSessionUnlocked()) {
+    unlockApp();
+  }
+  store.subscribe((state) => renderApp(state));
+  await store.init();
+});

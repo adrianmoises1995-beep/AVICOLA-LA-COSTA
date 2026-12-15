@@ -1,0 +1,732 @@
+import { store, EGG_TYPES } from './store.js';
+import {
+  calculateInventory,
+  getDailyProductionSummaries,
+  calculateWeeklyTraceability,
+  getEquivalencias,
+  getTotalAves,
+  getGalponStats,
+  getTotalMortality,
+  toCartones,
+  formatCajasYCartones,
+  formatShortDateES,
+  getTodayISO
+} from './calculations.js';
+import {
+  openCreateGalponModal,
+  openEditGalponModal,
+  unifyGalpones,
+  openMortalityModal
+} from './galpon-modals.js';
+import { escapeHtml, formatMoney, formatBs, formatNumber, showToast } from './ui-helpers.js';
+
+export function renderProduccionView(container, state, uiState) {
+  const { settings, productions, mortalities = [] } = state;
+  const inv = calculateInventory(state);
+  const eq = getEquivalencias(settings);
+  const galponesRaw = settings.galpones || [];
+  const galpones = galponesRaw.map((g) => getGalponStats(g, mortalities));
+  const totalAves = getTotalAves(settings, mortalities);
+  const totalMuertas = getTotalMortality(mortalities);
+  const dailySummaries = getDailyProductionSummaries(productions, settings, mortalities);
+  const todayISO = getTodayISO();
+
+  if (!uiState.prodFecha) uiState.prodFecha = todayISO;
+  if (!uiState.prodGalponId || !galpones.some((g) => g.id === uiState.prodGalponId)) {
+    uiState.prodGalponId = galpones[0]?.id || 'galpon-1';
+  }
+  if (uiState.prodMuertas === undefined) uiState.prodMuertas = 0;
+  if (!uiState.prodInputs) {
+    uiState.prodInputs = {
+      Extra: { cajas: 0, cartones: 0 },
+      A: { cajas: 0, cartones: 0 },
+      B: { cajas: 0, cartones: 0 },
+      C: { cajas: 0, cartones: 0 }
+    };
+  }
+
+  const activeGalpon = galpones.find((g) => g.id === uiState.prodGalponId) || galpones[0];
+
+  const computePreview = () => {
+    let totalCart = 0;
+    for (const t of EGG_TYPES) {
+      totalCart += toCartones(uiState.prodInputs[t].cajas, uiState.prodInputs[t].cartones, settings);
+    }
+    const totalHuevos = Math.round(totalCart * eq.huevosPorCarton);
+    const muertasHoy = Math.max(0, Math.round(Number(uiState.prodMuertas) || 0));
+    const aves = Math.max(0, (Number(activeGalpon?.avesActivas) || 0) - muertasHoy);
+    const postura = aves > 0 ? (totalHuevos / aves) * 100 : 0;
+    return { totalCart, totalHuevos, postura, aves, muertasHoy };
+  };
+
+  const preview = computePreview();
+
+  const recentEntries = [...productions]
+    .sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '') || (b.createdAt || '').localeCompare(a.createdAt || ''))
+    .slice(0, 15);
+
+  const recentMortalities = [...mortalities]
+    .sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '') || (b.createdAt || '').localeCompare(a.createdAt || ''))
+    .slice(0, 15);
+
+  const todaySummary = dailySummaries.find((d) => d.fecha === todayISO);
+
+  container.innerHTML = `
+    <section class="section-block">
+      <div class="section-head">
+        <div>
+          <h2>🥚 Inventario Disponible en Stock</h2>
+          <p class="muted">Se suma automáticamente al registrar producción y se descuenta al vender</p>
+        </div>
+        <span class="pill-badge">${formatNumber(inv.totalDisponibleCartones, 1)} cart. totales</span>
+      </div>
+
+      <div class="stock-grid">
+        ${EGG_TYPES.map((t) => {
+          const item = inv.byType[t];
+          const statusCls = item.disponibleCartones <= 0 ? 'stock-low' : 'stock-ok';
+          return `
+            <div class="stock-card ${statusCls}">
+              <div class="stock-card-top">
+                <span class="egg-badge egg-${t.toLowerCase()}">Tipo ${t}</span>
+                <span class="stock-eggs">${formatNumber(item.disponibleHuevos, 0)} huevos</span>
+              </div>
+              <div class="stock-main">${escapeHtml(item.textoCajasCartones)}</div>
+              <div class="stock-sub">
+                ${formatNumber(item.disponibleCartones, 1)} cart. · <strong>${formatMoney(item.valorEstimado, settings)}</strong>
+                ${settings.tasaBCV ? `<br><small>${formatBs(item.valorEstimado, settings.tasaBCV)}</small>` : ''}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </section>
+
+    <section class="card form-card">
+      <div class="card-head">
+        <div>
+          <h2>📝 Registrar Producción Diaria</h2>
+          <p class="muted">1 cartón = ${eq.huevosPorCarton} huevos · 1 caja = ${eq.cartonesPorCaja} cartones (${eq.huevosPorCaja} huevos)</p>
+        </div>
+        ${todaySummary ? `<span class="badge-green">Hoy: ${todaySummary.totalHuevos} huevos (${todaySummary.posturaGeneral.toFixed(1)}%)</span>` : ''}
+      </div>
+
+      <form id="form-produccion">
+        <div class="form-row-2">
+          <label class="field">
+            <span>Fecha de recolección</span>
+            <input type="date" id="prod-fecha" value="${escapeHtml(uiState.prodFecha)}" required />
+          </label>
+          <div class="field">
+            <div class="field-head-inline">
+              <span>Galpón (${totalAves} aves activas)</span>
+              <div class="inline-mini-actions">
+                <button type="button" class="btn btn-secondary btn-xs" id="btn-campo-create-galpon">+ Galpón</button>
+                <button type="button" class="btn btn-secondary btn-xs" id="btn-campo-edit-galpon">✏️ Editar</button>
+                ${galpones.length > 1 ? `<button type="button" class="btn btn-secondary btn-xs" id="btn-campo-unify">🔗 Unificar</button>` : ''}
+              </div>
+            </div>
+            <div class="segmented-pills" id="prod-galpon-pills">
+              ${galpones.map((g) => `
+                <button
+                  type="button"
+                  class="seg-btn ${g.id === uiState.prodGalponId ? 'active' : ''}"
+                  data-galpon-id="${escapeHtml(g.id)}"
+                >
+                  <strong>${escapeHtml(g.nombre)}</strong>
+                  <small>${g.avesActivas} activas${g.muertas > 0 ? ` · -${g.muertas} bajas` : ''}</small>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+
+        <div class="egg-input-grid">
+          ${EGG_TYPES.map((t) => {
+            const val = uiState.prodInputs[t];
+            return `
+              <div class="egg-input-card">
+                <div class="egg-input-header">
+                  <span class="egg-badge egg-${t.toLowerCase()}">Tipo ${t}</span>
+                  <span class="muted small" data-type-subtotal="${t}">
+                    ${formatNumber(toCartones(val.cajas, val.cartones, settings), 1)} cart.
+                  </span>
+                </div>
+                <div class="stepper-pair">
+                  <div class="stepper-box">
+                    <label>Cajas</label>
+                    <div class="stepper">
+                      <button type="button" class="step-btn" data-step="-1" data-tipo="${t}" data-unit="cajas">−</button>
+                      <input type="number" min="0" step="1" inputmode="numeric" data-input-tipo="${t}" data-input-unit="cajas" value="${val.cajas}" />
+                      <button type="button" class="step-btn" data-step="1" data-tipo="${t}" data-unit="cajas">+</button>
+                    </div>
+                  </div>
+                  <div class="stepper-box">
+                    <label>Cartones</label>
+                    <div class="stepper">
+                      <button type="button" class="step-btn" data-step="-1" data-tipo="${t}" data-unit="cartones">−</button>
+                      <input type="number" min="0" step="0.5" inputmode="decimal" data-input-tipo="${t}" data-input-unit="cartones" value="${val.cartones}" />
+                      <button type="button" class="step-btn" data-step="1" data-tipo="${t}" data-unit="cartones">+</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+
+        <div class="form-row-2">
+          <div class="field">
+            <span>💀 Aves muertas hoy en este galpón (opcional)</span>
+            <div class="stepper">
+              <button type="button" class="step-btn" id="mort-inline-minus">−</button>
+              <input type="number" id="prod-muertas" min="0" step="1" inputmode="numeric" value="${uiState.prodMuertas}" />
+              <button type="button" class="step-btn" id="mort-inline-plus">+</button>
+            </div>
+          </div>
+          <label class="field">
+            <span>Notas / Novedades (opcional: huevos rotos, postura, clima)</span>
+            <input type="text" id="prod-notas" placeholder="Ej: Recolección de la tarde, 2 huevos cascados" value="${escapeHtml(uiState.prodNotas || '')}" />
+          </label>
+        </div>
+
+        <div class="live-summary-bar" id="prod-live-bar">
+          <div>
+            <span class="muted small">Total de este registro</span>
+            <strong id="prod-prev-huevos">${formatNumber(preview.totalHuevos, 0)} huevos (${formatNumber(preview.totalCart, 1)} cart.)</strong>
+          </div>
+          <div class="text-right">
+            <span class="muted small" id="prod-prev-aves-label">% Postura (${preview.aves} aves activas)</span>
+            <strong id="prod-prev-postura" class="text-amber">${preview.postura.toFixed(1)}%</strong>
+          </div>
+        </div>
+
+        <button type="submit" class="btn btn-primary btn-lg btn-block">
+          ✅ Guardar Producción y Sumar al Stock
+        </button>
+      </form>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h3>🐔 Galpones y Mortalidad de Aves</h3>
+          <p class="muted small">Activas: <strong>${totalAves}</strong> · Bajas acumuladas: <strong>${totalMuertas}</strong></p>
+        </div>
+        <div class="inline-mini-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-card-create-galpon">+ Crear Galpón</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-card-add-mortality">💀 Registrar Baja</button>
+        </div>
+      </div>
+
+      <div class="list-stack mb-sm">
+        ${galpones.map((g) => {
+          const pctMort = g.avesIniciales > 0 ? (g.muertas / g.avesIniciales) * 100 : 0;
+          return `
+            <div class="list-item">
+              <div class="list-item-main">
+                <div class="list-title">
+                  <strong>${escapeHtml(g.nombre)}</strong>
+                  <span class="badge badge-green">${g.avesActivas} activas</span>
+                  ${g.muertas > 0 ? `<span class="badge badge-red">-${g.muertas} bajas (${pctMort.toFixed(1)}%)</span>` : ''}
+                </div>
+                <div class="list-sub">
+                  Inicio/Base: ${g.avesIniciales} aves${g.raza ? ` · ${escapeHtml(g.raza)}` : ''}
+                </div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" data-edit-galpon="${escapeHtml(g.id)}">✏️ Editar</button>
+            </div>
+          `;
+        }).join('')}
+      </div>
+
+      ${recentMortalities.length > 0 ? `
+        <div class="card-head mt-sm">
+          <h4>📉 Historial de Mortalidad</h4>
+        </div>
+        <div class="list-stack">
+          ${recentMortalities.map((m) => `
+            <div class="list-item">
+              <div class="list-item-main">
+                <div class="list-title">
+                  <strong>${formatShortDateES(m.fecha)}</strong> · ${escapeHtml(m.galponNombre || m.galponId)}
+                  <span class="badge badge-red">-${m.cantidad} ave(s)</span>
+                </div>
+                <div class="list-sub">${escapeHtml(m.causa || 'Muerte')}${m.notas ? ` · ${escapeHtml(m.notas)}` : ''}</div>
+              </div>
+              <button type="button" class="btn btn-ghost-danger btn-sm" data-del-mort="${escapeHtml(m.id)}" title="Anular baja">🗑️</button>
+            </div>
+          `).join('')}
+        </div>
+      ` : '<p class="muted small">Sin bajas registradas. Si muere alguna gallina, regístrala arriba para mantener exacto el % de postura.</p>'}
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h3>📊 Resumen Diario (% Postura Real)</h3>
+        <span class="muted small">Base: ${totalAves} aves activas</span>
+      </div>
+      ${dailySummaries.length === 0 ? `
+        <p class="empty-state">Aún no hay registros de producción. Registra la recolección de hoy arriba.</p>
+      ` : `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Fecha</th>
+                <th>Por Galpón</th>
+                <th>Total</th>
+                <th>% Postura</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${dailySummaries.slice(0, 10).map((d) => `
+                <tr>
+                  <td><strong>${formatShortDateES(d.fecha)}</strong><br><small class="muted">${d.fecha}</small></td>
+                  <td>
+                    ${d.galpones.map((g) => `
+                      <div class="small">${escapeHtml(g.galponNombre)}: ${g.huevos} h. (${g.postura.toFixed(1)}%)</div>
+                    `).join('')}
+                  </td>
+                  <td>
+                    <strong>${formatCajasYCartones(d.totalCartones, settings, true)}</strong>
+                    <br><small class="muted">${d.totalHuevos} huevos</small>
+                  </td>
+                  <td>
+                    <span class="badge ${d.posturaGeneral >= 80 ? 'badge-green' : d.posturaGeneral >= 65 ? 'badge-amber' : 'badge-red'}">
+                      ${d.posturaGeneral.toFixed(1)}%
+                    </span>
+                  </td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      `}
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h3>🕒 Últimos Registros de Recolección</h3>
+      </div>
+      ${recentEntries.length === 0 ? `
+        <p class="empty-state">Sin movimientos recientes.</p>
+      ` : `
+        <div class="list-stack">
+          ${recentEntries.map((p) => {
+            const totCart = EGG_TYPES.reduce((s, t) => s + (Number(p?.totalCartonesPorTipo?.[t]) || 0), 0);
+            const desglose = EGG_TYPES
+              .filter((t) => (Number(p?.totalCartonesPorTipo?.[t]) || 0) > 0)
+              .map((t) => `${t}: ${p.totalCartonesPorTipo[t]}c`)
+              .join(' · ');
+            return `
+              <div class="list-item">
+                <div class="list-item-main">
+                  <div class="list-title">
+                    <strong>${formatShortDateES(p.fecha)}</strong> · ${escapeHtml(p.galponNombre || p.galponId)}
+                    <span class="badge badge-amber">${Number(p.porcentajePostura || 0).toFixed(1)}% postura</span>
+                  </div>
+                  <div class="list-sub">
+                    ${formatCajasYCartones(totCart, settings, true)} (${p.totalHuevos} huevos) · ${escapeHtml(desglose)}
+                  </div>
+                  ${p.notas ? `<div class="list-note">📝 ${escapeHtml(p.notas)}</div>` : ''}
+                </div>
+                <button type="button" class="btn btn-ghost-danger btn-sm" data-del-prod="${escapeHtml(p.id)}" title="Eliminar registro">🗑️</button>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `}
+    </section>
+  `;
+
+  // Event bindings
+  const updatePreviewDOM = () => {
+    const p = computePreview();
+    const hEl = container.querySelector('#prod-prev-huevos');
+    const pEl = container.querySelector('#prod-prev-postura');
+    const aEl = container.querySelector('#prod-prev-aves-label');
+    if (hEl) hEl.textContent = `${formatNumber(p.totalHuevos, 0)} huevos (${formatNumber(p.totalCart, 1)} cart.)`;
+    if (pEl) pEl.textContent = `${p.postura.toFixed(1)}%`;
+    if (aEl) aEl.textContent = `% Postura (${p.aves} aves activas)`;
+    for (const t of EGG_TYPES) {
+      const subEl = container.querySelector(`[data-type-subtotal="${t}"]`);
+      if (subEl) {
+        subEl.textContent = `${formatNumber(toCartones(uiState.prodInputs[t].cajas, uiState.prodInputs[t].cartones, settings), 1)} cart.`;
+      }
+    }
+  };
+
+  container.querySelector('#btn-campo-create-galpon')?.addEventListener('click', () => {
+    openCreateGalponModal(state, (nuevo) => {
+      uiState.prodGalponId = nuevo.id;
+    });
+  });
+  container.querySelector('#btn-card-create-galpon')?.addEventListener('click', () => {
+    openCreateGalponModal(state, (nuevo) => {
+      uiState.prodGalponId = nuevo.id;
+    });
+  });
+  container.querySelector('#btn-campo-edit-galpon')?.addEventListener('click', () => {
+    openEditGalponModal(state, activeGalpon?.id);
+  });
+  container.querySelector('#btn-campo-unify')?.addEventListener('click', () => {
+    unifyGalpones(state);
+  });
+  container.querySelector('#btn-card-add-mortality')?.addEventListener('click', () => {
+    openMortalityModal(state, activeGalpon?.id);
+  });
+  container.querySelectorAll('[data-edit-galpon]').forEach((btn) => {
+    btn.addEventListener('click', () => openEditGalponModal(state, btn.dataset.editGalpon));
+  });
+  container.querySelectorAll('[data-del-mort]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (confirm('¿Eliminar este registro de mortalidad? Las aves volverán al conteo activo del galpón.')) {
+        await store.deleteMortality(btn.dataset.delMort);
+        showToast('Registro de mortalidad anulado');
+      }
+    });
+  });
+
+  container.querySelector('#mort-inline-minus')?.addEventListener('click', () => {
+    uiState.prodMuertas = Math.max(0, (Number(uiState.prodMuertas) || 0) - 1);
+    const inp = container.querySelector('#prod-muertas');
+    if (inp) inp.value = uiState.prodMuertas;
+    updatePreviewDOM();
+  });
+  container.querySelector('#mort-inline-plus')?.addEventListener('click', () => {
+    uiState.prodMuertas = (Number(uiState.prodMuertas) || 0) + 1;
+    const inp = container.querySelector('#prod-muertas');
+    if (inp) inp.value = uiState.prodMuertas;
+    updatePreviewDOM();
+  });
+  container.querySelector('#prod-muertas')?.addEventListener('input', (e) => {
+    uiState.prodMuertas = Math.max(0, Math.round(Number(e.target.value) || 0));
+    updatePreviewDOM();
+  });
+
+  container.querySelector('#prod-fecha')?.addEventListener('change', (e) => {
+    uiState.prodFecha = e.target.value;
+  });
+
+  container.querySelector('#prod-notas')?.addEventListener('input', (e) => {
+    uiState.prodNotas = e.target.value;
+  });
+
+  container.querySelectorAll('[data-galpon-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      uiState.prodGalponId = btn.dataset.galponId;
+      renderProduccionView(container, store.getSnapshot(), uiState);
+    });
+  });
+
+  container.querySelectorAll('.step-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tipo = btn.dataset.tipo;
+      const unit = btn.dataset.unit;
+      const delta = Number(btn.dataset.step);
+      const curr = Number(uiState.prodInputs[tipo][unit]) || 0;
+      const next = Math.max(0, curr + delta);
+      uiState.prodInputs[tipo][unit] = next;
+      const input = container.querySelector(`input[data-input-tipo="${tipo}"][data-input-unit="${unit}"]`);
+      if (input) input.value = next;
+      updatePreviewDOM();
+    });
+  });
+
+  container.querySelectorAll('input[data-input-tipo]').forEach((input) => {
+    input.addEventListener('input', () => {
+      const tipo = input.dataset.inputTipo;
+      const unit = input.dataset.inputUnit;
+      uiState.prodInputs[tipo][unit] = Math.max(0, Number(input.value) || 0);
+      updatePreviewDOM();
+    });
+  });
+
+  container.querySelector('#form-produccion')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const { totalCart, totalHuevos, postura, aves, muertasHoy } = computePreview();
+    if (totalCart <= 0 && muertasHoy <= 0) {
+      showToast('Ingresa al menos 1 caja/cartón o una baja de ave para guardar.', 'error');
+      return;
+    }
+
+    const fechaSel = uiState.prodFecha || getTodayISO();
+
+    if (muertasHoy > 0) {
+      await store.addMortality({
+        fecha: fechaSel,
+        galponId: activeGalpon.id,
+        galponNombre: activeGalpon.nombre,
+        cantidad: muertasHoy,
+        causa: 'Registro en recolección',
+        notas: (uiState.prodNotas || '').trim()
+      });
+    }
+
+    if (totalCart > 0) {
+      const cajas = {};
+      const cartones = {};
+      const totalCartonesPorTipo = {};
+      for (const t of EGG_TYPES) {
+        cajas[t] = Number(uiState.prodInputs[t].cajas) || 0;
+        cartones[t] = Number(uiState.prodInputs[t].cartones) || 0;
+        totalCartonesPorTipo[t] = toCartones(cajas[t], cartones[t], settings);
+      }
+
+      await store.addProduction({
+        fecha: fechaSel,
+        galponId: activeGalpon.id,
+        galponNombre: activeGalpon.nombre,
+        avesAlRegistro: aves,
+        cajas,
+        cartones,
+        totalCartonesPorTipo,
+        totalHuevos,
+        porcentajePostura: Math.round(postura * 100) / 100,
+        notas: (uiState.prodNotas || '').trim()
+      });
+    }
+
+    uiState.prodInputs = {
+      Extra: { cajas: 0, cartones: 0 },
+      A: { cajas: 0, cartones: 0 },
+      B: { cajas: 0, cartones: 0 },
+      C: { cajas: 0, cartones: 0 }
+    };
+    uiState.prodMuertas = 0;
+    uiState.prodNotas = '';
+    if (totalCart > 0 && muertasHoy > 0) {
+      showToast(`Producción (+${formatNumber(totalCart, 1)} cart.) y baja (-${muertasHoy} ave) guardadas`);
+    } else if (muertasHoy > 0) {
+      showToast(`Mortalidad registrada (-${muertasHoy} ave). Quedan ${aves} activas.`);
+    } else {
+      showToast(`Producción guardada (+${formatNumber(totalCart, 1)} cartones al stock)`);
+    }
+  });
+
+  container.querySelectorAll('[data-del-prod]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (confirm('¿Eliminar este registro de producción? También se descontará del stock disponible.')) {
+        await store.deleteProduction(btn.dataset.delProd);
+        showToast('Registro de producción eliminado');
+      }
+    });
+  });
+}
+
+export function renderInsumosView(container, state, uiState) {
+  const { settings, expenses } = state;
+  const weekly = calculateWeeklyTraceability(state);
+  const refSacos = Number(settings?.referenciaSemanal?.sacosAlimentoSemana) || 3.5;
+  const refCajas = Number(settings?.referenciaSemanal?.cajasHuevoSemana) || 3.5;
+
+  if (!uiState.expFecha) uiState.expFecha = getTodayISO();
+  if (!uiState.expCategoria) uiState.expCategoria = 'Alimento';
+
+  const cat = uiState.expCategoria;
+  const sortedExpenses = [...expenses].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+  const defaultUnitCost = cat === 'Alimento'
+    ? (Number(settings?.estructuraCostos?.precioSaco) || 0)
+    : cat === 'Separadores'
+      ? (Number(settings?.estructuraCostos?.costoSeparadorPorCarton) || 0)
+      : 0;
+
+  container.innerHTML = `
+    <section class="card form-card">
+      <div class="card-head">
+        <div>
+          <h2>🌾 Registrar Compra de Insumos o Gasto</h2>
+          <p class="muted">Alimento (sacos), separadores/cartones, mano de obra y otros gastos</p>
+        </div>
+      </div>
+
+      <div class="segmented-pills four-cols" id="exp-cat-pills">
+        ${['Alimento', 'Separadores', 'Mano de obra', 'Otros'].map((c) => `
+          <button type="button" class="seg-btn ${cat === c ? 'active' : ''}" data-exp-cat="${c}">
+            <strong>${c === 'Alimento' ? '🌾 Alimento' : c === 'Separadores' ? '📦 Separadores' : c === 'Mano de obra' ? '👷 Mano Obra' : '🧾 Otros'}</strong>
+          </button>
+        `).join('')}
+      </div>
+
+      <form id="form-expense" class="mt-sm">
+        <div class="form-row-2">
+          <label class="field">
+            <span>Fecha</span>
+            <input type="date" id="exp-fecha" value="${escapeHtml(uiState.expFecha)}" required />
+          </label>
+          <label class="field">
+            <span>${cat === 'Alimento' ? 'Marca / Proveedor' : 'Descripción'}</span>
+            <input type="text" id="exp-desc" placeholder="${cat === 'Alimento' ? 'Ej: Saco Ponedora 40kg ($32)' : cat === 'Separadores' ? 'Ej: Paca 100 cartones ($10 = $0.10 c/u)' : 'Ej: Pago semanal galponero'}" />
+          </label>
+        </div>
+
+        ${(cat === 'Alimento' || cat === 'Separadores') ? `
+          <div class="form-row-3">
+            <label class="field">
+              <span>${cat === 'Alimento' ? 'Cantidad (Sacos)' : 'Cantidad (Cartones)'}</span>
+              <input type="number" id="exp-cantidad" min="0.1" step="any" inputmode="decimal" value="${cat === 'Alimento' ? '1' : '100'}" required />
+            </label>
+            <label class="field">
+              <span>Costo Unitario (USD)</span>
+              <input type="number" id="exp-unitario" min="0" step="any" inputmode="decimal" value="${defaultUnitCost}" required />
+            </label>
+            <label class="field">
+              <span>Total Pagado (USD)</span>
+              <input type="number" id="exp-total" min="0" step="any" inputmode="decimal" value="${cat === 'Alimento' ? defaultUnitCost : Math.round(defaultUnitCost * 100 * 100) / 100}" required />
+            </label>
+          </div>
+        ` : `
+          <label class="field">
+            <span>Monto Total Pagado (${escapeHtml(settings.moneda || '$')} USD)</span>
+            <input type="number" id="exp-total" min="0.01" step="any" inputmode="decimal" placeholder="0.00" required />
+          </label>
+        `}
+
+        <button type="submit" class="btn btn-primary btn-lg btn-block">
+          💾 Guardar Gasto / Insumo
+        </button>
+      </form>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h3>📅 Trazabilidad Semanal Comparativa</h3>
+          <p class="muted small">Referencia configurada: ~${refSacos} sacos/sem · ~${refCajas} cajas/sem</p>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Semana</th>
+              <th>Producción</th>
+              <th>Alimento (Sacos / $)</th>
+              <th>Separadores & M. Obra</th>
+              <th>Alimento vs Producción</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${weekly.map((w) => `
+              <tr>
+                <td>
+                  <strong>${escapeHtml(w.label)}</strong>
+                  <br><small class="muted">${w.diasConProduccion} días reg. · ${w.posturaPromedio.toFixed(1)}% post.</small>
+                </td>
+                <td>
+                  <strong>${escapeHtml(w.produccionTexto)}</strong>
+                  <br><small class="muted">${formatNumber(w.produccionCajas, 2)} cajas (Ref: ${refCajas})</small>
+                </td>
+                <td>
+                  <strong>${formatNumber(w.sacosAlimento, 1)} sacos</strong> (Ref: ${refSacos})
+                  <br><small class="text-red">${formatMoney(w.costoAlimento, settings)}</small>
+                </td>
+                <td>
+                  <div class="small">Sep: ${formatMoney(w.costoSeparadores, settings)}</div>
+                  <div class="small">M.O.: ${formatMoney(w.costoManoObra, settings)}</div>
+                  ${w.costoOtros > 0 ? `<div class="small">Otros: ${formatMoney(w.costoOtros, settings)}</div>` : ''}
+                </td>
+                <td>
+                  ${w.produccionCajas > 0 ? `
+                    <div><strong>${formatMoney(w.costoAlimentoPorCaja, settings)}</strong> <small class="muted">/ caja</small></div>
+                    <div class="small muted">${formatMoney(w.costoAlimentoPorCarton, settings)} / cartón · ${w.sacosPorCaja.toFixed(2)} sacos/caja</div>
+                    <div class="small ${w.pctAlimentoSobreValor > 65 ? 'text-red' : 'text-green'}">${w.pctAlimentoSobreValor.toFixed(1)}% del valor prod.</div>
+                  ` : '<span class="muted small">Sin producción aún</span>'}
+                </td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h3>🧾 Historial de Compras y Gastos</h3>
+      </div>
+      ${sortedExpenses.length === 0 ? `
+        <p class="empty-state">No hay compras o gastos registrados todavía.</p>
+      ` : `
+        <div class="list-stack">
+          ${sortedExpenses.slice(0, 25).map((e) => `
+            <div class="list-item">
+              <div class="list-item-main">
+                <div class="list-title">
+                  <span class="badge badge-neutral">${escapeHtml(e.categoria)}</span>
+                  <strong>${formatShortDateES(e.fecha)}</strong>
+                  <span class="text-red"><strong>${formatMoney(e.total, settings)}</strong></span>
+                </div>
+                <div class="list-sub">
+                  ${escapeHtml(e.descripcion || e.categoria)}
+                  ${e.cantidad && (e.categoria === 'Alimento' || e.categoria === 'Separadores')
+                    ? ` · ${formatNumber(e.cantidad, 1)} u. x ${formatMoney(e.costoUnitario, settings)}`
+                    : ''}
+                </div>
+              </div>
+              <button type="button" class="btn btn-ghost-danger btn-sm" data-del-exp="${escapeHtml(e.id)}" title="Eliminar gasto">🗑️</button>
+            </div>
+          `).join('')}
+        </div>
+      `}
+    </section>
+  `;
+
+  container.querySelectorAll('[data-exp-cat]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      uiState.expCategoria = btn.dataset.expCat;
+      renderInsumosView(container, store.getSnapshot(), uiState);
+    });
+  });
+
+  container.querySelector('#exp-fecha')?.addEventListener('change', (e) => {
+    uiState.expFecha = e.target.value;
+  });
+
+  const cantEl = container.querySelector('#exp-cantidad');
+  const unitEl = container.querySelector('#exp-unitario');
+  const totalEl = container.querySelector('#exp-total');
+
+  const recalcTotal = () => {
+    if (cantEl && unitEl && totalEl) {
+      const t = (Number(cantEl.value) || 0) * (Number(unitEl.value) || 0);
+      totalEl.value = Math.round(t * 100) / 100;
+    }
+  };
+  cantEl?.addEventListener('input', recalcTotal);
+  unitEl?.addEventListener('input', recalcTotal);
+
+  container.querySelector('#form-expense')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const total = Number(totalEl?.value) || 0;
+    if (total <= 0) {
+      showToast('El monto total debe ser mayor a 0', 'error');
+      return;
+    }
+    const cantidad = cantEl ? (Number(cantEl.value) || 1) : 1;
+    const costoUnitario = unitEl ? (Number(unitEl.value) || 0) : total;
+    const descripcion = (container.querySelector('#exp-desc')?.value || '').trim();
+
+    await store.addExpense({
+      fecha: container.querySelector('#exp-fecha').value || getTodayISO(),
+      categoria: cat,
+      descripcion: descripcion || cat,
+      cantidad,
+      costoUnitario,
+      total
+    });
+
+    showToast(`Gasto guardado: ${cat} (${formatMoney(total, settings)})`);
+  });
+
+  container.querySelectorAll('[data-del-exp]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (confirm('¿Eliminar este registro de gasto?')) {
+        await store.deleteExpense(btn.dataset.delExp);
+        showToast('Gasto eliminado');
+      }
+    });
+  });
+}

@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#B45309" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Avícola La Costa" />
+  <meta name="description" content="PWA sincronizada en tiempo real para producción de huevos, inventario automático, ventas, cobros, insumos y rentabilidad." />
+
+  <title>Granja Avícola La Costa — Gestión Avícola en Tiempo Real</title>
+
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./assets/icons/icon.svg" />
+  <link rel="apple-touch-icon" href="./assets/icons/apple-touch-icon.png" />
+  <link rel="stylesheet" href="./css/styles.css" />
+
+  <!-- SheetJS para exportación real a Excel (.xlsx) -->
+  <script defer src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+</head>
+<body class="is-locked">
+  <div id="auth-screen"></div>
+
+  <header class="app-header">
+    <div class="header-top">
+      <div class="brand">
+        <span class="brand-logo" aria-hidden="true">🥚</span>
+        <div>
+          <h1 id="app-farm-name">Granja Avícola La Costa</h1>
+          <p id="app-farm-sub" class="brand-sub">220 aves activas · 1 galpón</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <span id="sync-status-badge" class="sync-badge sync-local">📱 Modo Local</span>
+        <button type="button" id="btn-install-pwa" class="btn-header-pill" hidden>📲 Instalar</button>
+        <button type="button" id="btn-header-excel" class="btn-header-pill" title="Descargar Excel (.xlsx)">📊 Excel</button>
+        <button type="button" id="btn-lock-app" class="btn-header-pill" title="Bloquear aplicación">🔒</button>
+      </div>
+    </div>
+
+    <div class="role-switcher" role="group" aria-label="Selector de vista rápida">
+      <button type="button" class="role-btn" data-role-btn="campo">🌾 Campo Producción</button>
+      <button type="button" class="role-btn" data-role-btn="admin">💼 Admin</button>
+      <button type="button" class="role-btn active" data-role-btn="all">📋 Vista Completa</button>
+    </div>
+  </header>
+
+  <main id="main-content" class="main-content">
+    <div class="loading-box">Cargando sistema avícola...</div>
+  </main>
+
+  <nav id="bottom-nav" class="bottom-nav" aria-label="Navegación principal"></nav>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  <div id="modal-root"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

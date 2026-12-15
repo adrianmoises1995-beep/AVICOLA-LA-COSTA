@@ -1,0 +1,98 @@
+const CACHE_NAME = 'avicola-la-costa-v1.3.0';
+
+const APP_SHELL = [
+  './',
+  './index.html',
+  './manifest.json',
+  './css/styles.css',
+  './js/firebase-env.js',
+  './js/firebase-config.js',
+  './js/auth.js',
+  './js/auth-ui.js',
+  './js/store.js',
+  './js/calculations.js',
+  './js/galpon-modals.js',
+  './js/excel-export.js',
+  './js/ui-helpers.js',
+  './js/views-campo.js',
+  './js/views-admin.js',
+  './js/views-config.js',
+  './js/app.js',
+  './assets/icons/icon.svg',
+  './assets/icons/icon-192.png',
+  './assets/icons/icon-512.png',
+  './assets/icons/apple-touch-icon.png'
+];
+
+const CACHEABLE_CDN_HOSTS = [
+  'www.gstatic.com',
+  'cdn.sheetjs.com'
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) => {
+      return cache.addAll(APP_SHELL);
+    }).then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(
+        keys
+          .filter((key) => key !== CACHE_NAME)
+          .map((key) => caches.delete(key))
+      )
+    ).then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+
+  const url = new URL(request.url);
+
+  // Never intercept Firestore / Google API network calls — Firestore IndexedDB persistence handles them.
+  if (
+    url.hostname.includes('firestore.googleapis.com') ||
+    url.hostname.includes('identitytoolkit.googleapis.com') ||
+    url.hostname.includes('securetoken.googleapis.com')
+  ) {
+    return;
+  }
+
+  // Same-origin app shell: network-first for HTML/config so updates propagate, cache-first/fallback for offline
+  if (url.origin === self.location.origin) {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          }
+          return response;
+        })
+        .catch(() => caches.match(request).then((cached) => cached || caches.match('./index.html')))
+    );
+    return;
+  }
+
+  // External versioned SDKs (Firebase gstatic, SheetJS): cache-first, populate cache when online
+  if (CACHEABLE_CDN_HOSTS.includes(url.hostname)) {
+    event.respondWith(
+      caches.match(request).then((cached) => {
+        if (cached) return cached;
+        return fetch(request).then((response) => {
+          if (response && response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          }
+          return response;
+        });
+      })
+    );
+  }
+});

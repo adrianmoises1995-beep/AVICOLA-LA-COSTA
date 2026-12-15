@@ -1,0 +1,12 @@
+{
+  "name": "avicola-leo-pwa",
+  "version": "1.1.1",
+  "private": true,
+  "description": "PWA sincronizada en tiempo real para gestión avícola (producción, inventario, ventas, cobros y rentabilidad)",
+  "scripts": {
+    "build": "node scripts/build-config.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
