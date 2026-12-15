@@ -1,4 +1,9 @@
 import { FIREBASE_CONFIG, FARM_ID, isFirebaseConfigured } from './firebase-config.js';
+import { getStoredAuth, isSessionUnlocked } from './auth.js';
+
+const SYNC_API_URL = `/api/sync?farm=${encodeURIComponent(FARM_ID)}`;
+const CLOUD_POLL_INTERVAL_MS = 45000;
+const CLOUD_MIN_PULL_GAP_MS = 8000;
 
 export const EGG_TYPES = ['Extra', 'A', 'B', 'C'];
 
@@ -114,7 +119,7 @@ class DataStore {
       mortalities: []
     };
     this.syncStatus = {
-      mode: 'local', // 'local' | 'firebase'
+      mode: 'local', // 'local' | 'cloud' | 'firebase'
       online: typeof navigator !== 'undefined' ? navigator.onLine : true,
       pendingWrites: false,
       fromCache: false,
@@ -123,6 +128,23 @@ class DataStore {
     };
     this.listeners = new Set();
     this.fb = null; // Holds Firestore handles when active
+    this.cloudMeta = {
+      pendingCloudSync: false,
+      settingsUpdatedAt: '',
+      etag: null,
+      prevAuthHash: '',
+      deleted: {
+        productions: {},
+        sales: {},
+        clients: {},
+        expenses: {},
+        mortalities: {}
+      }
+    };
+    this.cloudSyncTimer = null;
+    this.cloudPushTimer = null;
+    this.cloudSyncInFlight = null;
+    this.lastCloudPullAt = 0;
     this.pendingFlags = {
       settings: false,
       productions: false,
@@ -169,6 +191,17 @@ class DataStore {
         this.state.clients = Array.isArray(parsed.clients) ? parsed.clients : [];
         this.state.expenses = Array.isArray(parsed.expenses) ? parsed.expenses : [];
         this.state.mortalities = Array.isArray(parsed.mortalities) ? parsed.mortalities : [];
+        if (parsed._cloudMeta && typeof parsed._cloudMeta === 'object') {
+          this.cloudMeta = {
+            ...this.cloudMeta,
+            ...parsed._cloudMeta,
+            deleted: {
+              ...this.cloudMeta.deleted,
+              ...(parsed._cloudMeta.deleted || {})
+            }
+          };
+          this.syncStatus.pendingWrites = Boolean(this.cloudMeta.pendingCloudSync);
+        }
       }
     } catch (err) {
       console.warn('No se pudo leer almacenamiento local:', err);
@@ -177,7 +210,10 @@ class DataStore {
 
   saveLocal() {
     try {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(this.state));
+      localStorage.setItem(
+        LOCAL_STORAGE_KEY,
+        JSON.stringify({ ...this.state, _cloudMeta: this.cloudMeta })
+      );
     } catch (err) {
       console.warn('No se pudo guardar en almacenamiento local:', err);
     }
@@ -190,6 +226,9 @@ class DataStore {
       window.addEventListener('online', () => {
         this.syncStatus.online = true;
         this.notify();
+        if (this.syncStatus.mode === 'cloud') {
+          this.syncNow({ force: true });
+        }
       });
       window.addEventListener('offline', () => {
         this.syncStatus.online = false;
@@ -198,8 +237,7 @@ class DataStore {
     }
 
     if (!isFirebaseConfigured()) {
-      this.syncStatus.mode = 'local';
-      this.notify();
+      await this.initCloudSync();
       return;
     }
 
@@ -301,6 +339,231 @@ class DataStore {
     }
   }
 
+  getCloudAuthHeaders() {
+    const headers = { 'Content-Type': 'application/json' };
+    const auth = getStoredAuth(this.state.settings);
+    if (auth?.passwordHash) {
+      headers['x-farm-auth'] = auth.passwordHash;
+    }
+    return headers;
+  }
+
+  async initCloudSync() {
+    try {
+      const res = await fetch(`${SYNC_API_URL}&mode=auth`, { cache: 'no-store' });
+      if (res.status === 404 || res.status === 503) {
+        this.syncStatus.mode = 'local';
+        this.notify();
+        return;
+      }
+      this.syncStatus.mode = 'cloud';
+      if (res.ok) {
+        const authMeta = await res.json();
+        if (authMeta.security?.passwordHash) {
+          const localAuth = getStoredAuth(null);
+          if (!localAuth || (authMeta.security.updatedAt || '') > (localAuth.updatedAt || '')) {
+            this.state.settings = mergeSettings({
+              ...this.state.settings,
+              nombreGranja: authMeta.nombreGranja || this.state.settings.nombreGranja,
+              security: authMeta.security
+            });
+            this.saveLocal();
+          }
+        } else if (!authMeta.exists && (this.hasLocalOnlyData() || getStoredAuth(this.state.settings))) {
+          this.cloudMeta.pendingCloudSync = true;
+          this.syncStatus.pendingWrites = true;
+        }
+      }
+    } catch (err) {
+      // Si el dispositivo abre offline, mantener modo nube en espera de señal
+      if (typeof window !== 'undefined' && window.location.protocol.startsWith('http')) {
+        this.syncStatus.mode = 'cloud';
+        this.syncStatus.fromCache = true;
+      } else {
+        this.syncStatus.mode = 'local';
+      }
+      console.warn('Sincronización en espera de red:', err?.message || err);
+    }
+
+    if (this.syncStatus.mode === 'cloud') {
+      this.attachCloudListeners();
+      this.notify();
+      if (isSessionUnlocked() || !getStoredAuth(this.state.settings)) {
+        await this.syncNow({ force: true });
+      }
+    } else {
+      this.notify();
+    }
+  }
+
+  attachCloudListeners() {
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && this.syncStatus.mode === 'cloud') {
+          this.syncNow({ force: false });
+        }
+      });
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', () => {
+        if (this.syncStatus.mode === 'cloud') {
+          this.syncNow({ force: false });
+        }
+      });
+      if (this.cloudSyncTimer) clearInterval(this.cloudSyncTimer);
+      this.cloudSyncTimer = setInterval(() => {
+        if (
+          this.syncStatus.mode === 'cloud' &&
+          this.syncStatus.online &&
+          document.visibilityState === 'visible' &&
+          (isSessionUnlocked() || !getStoredAuth(this.state.settings))
+        ) {
+          this.syncNow({ force: false });
+        }
+      }, CLOUD_POLL_INTERVAL_MS);
+    }
+  }
+
+  applyCloudDocument(doc, etag = null) {
+    if (!doc || !doc.state) return;
+    this.state = {
+      settings: mergeSettings(doc.state.settings),
+      productions: Array.isArray(doc.state.productions) ? doc.state.productions : [],
+      sales: Array.isArray(doc.state.sales) ? doc.state.sales : [],
+      clients: Array.isArray(doc.state.clients) ? doc.state.clients : [],
+      expenses: Array.isArray(doc.state.expenses) ? doc.state.expenses : [],
+      mortalities: Array.isArray(doc.state.mortalities) ? doc.state.mortalities : []
+    };
+    this.cloudMeta.settingsUpdatedAt = doc.settingsUpdatedAt || this.cloudMeta.settingsUpdatedAt;
+    if (doc.deleted) {
+      this.cloudMeta.deleted = {
+        ...this.cloudMeta.deleted,
+        ...doc.deleted
+      };
+    }
+    if (etag) this.cloudMeta.etag = etag;
+    this.cloudMeta.pendingCloudSync = false;
+    this.cloudMeta.prevAuthHash = '';
+    this.syncStatus.pendingWrites = false;
+    this.syncStatus.fromCache = false;
+    this.syncStatus.error = null;
+    this.syncStatus.lastSyncedAt = new Date().toISOString();
+    this.saveLocal();
+    this.notify();
+  }
+
+  queueCloudPush() {
+    this.cloudMeta.pendingCloudSync = true;
+    this.syncStatus.pendingWrites = true;
+    this.saveLocal();
+    this.notify();
+
+    if (this.syncStatus.mode !== 'cloud') return;
+    if (this.cloudPushTimer) clearTimeout(this.cloudPushTimer);
+    this.cloudPushTimer = setTimeout(() => {
+      this.syncNow({ force: true });
+    }, 250);
+  }
+
+  async syncNow({ force = false } = {}) {
+    if (this.syncStatus.mode !== 'cloud') return false;
+    if (!this.syncStatus.online) {
+      this.syncStatus.fromCache = true;
+      this.notify();
+      return false;
+    }
+    if (this.cloudSyncInFlight) {
+      return this.cloudSyncInFlight;
+    }
+
+    const now = Date.now();
+    if (!force && !this.cloudMeta.pendingCloudSync && now - this.lastCloudPullAt < CLOUD_MIN_PULL_GAP_MS) {
+      return true;
+    }
+
+    const runSync = async () => {
+      try {
+        if (this.cloudMeta.pendingCloudSync) {
+          const res = await fetch(SYNC_API_URL, {
+            method: 'POST',
+            headers: this.getCloudAuthHeaders(),
+            body: JSON.stringify({
+              state: this.state,
+              deleted: this.cloudMeta.deleted,
+              settingsUpdatedAt: this.cloudMeta.settingsUpdatedAt || new Date().toISOString(),
+              prevAuthHash: this.cloudMeta.prevAuthHash || ''
+            })
+          });
+          if (res.status === 401) {
+            const errJson = await res.json().catch(() => ({}));
+            if (errJson.security) {
+              this.state.settings = mergeSettings({ ...this.state.settings, security: errJson.security });
+              this.saveLocal();
+            }
+            this.syncStatus.error = 'Desbloquea la app con tu contraseña para sincronizar.';
+            this.notify();
+            return false;
+          }
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const json = await res.json();
+          this.lastCloudPullAt = Date.now();
+          this.applyCloudDocument(json.data, json.etag);
+          return true;
+        }
+
+        const headers = this.getCloudAuthHeaders();
+        if (this.cloudMeta.etag) {
+          headers['x-sync-etag'] = this.cloudMeta.etag;
+        }
+        const res = await fetch(SYNC_API_URL, { headers, cache: 'no-store' });
+        if (res.status === 401) {
+          const errJson = await res.json().catch(() => ({}));
+          if (errJson.security) {
+            this.state.settings = mergeSettings({ ...this.state.settings, security: errJson.security });
+            this.saveLocal();
+            this.notify();
+          }
+          return false;
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        this.lastCloudPullAt = Date.now();
+
+        if (json.unchanged) {
+          this.syncStatus.fromCache = false;
+          this.syncStatus.error = null;
+          this.syncStatus.lastSyncedAt = new Date().toISOString();
+          this.notify();
+          return true;
+        }
+
+        if (json.exists && json.data) {
+          this.applyCloudDocument(json.data, json.etag);
+        } else if (!json.exists && (this.hasLocalOnlyData() || getStoredAuth(this.state.settings))) {
+          this.cloudMeta.pendingCloudSync = true;
+          return await this.syncNow({ force: true });
+        } else {
+          this.syncStatus.fromCache = false;
+          this.syncStatus.error = null;
+          this.syncStatus.lastSyncedAt = new Date().toISOString();
+          this.notify();
+        }
+        return true;
+      } catch (err) {
+        console.warn('Error sincronizando con la nube:', err);
+        this.syncStatus.fromCache = true;
+        this.syncStatus.error = 'Sin conexión con la nube. Tus cambios están seguros en el teléfono.';
+        this.notify();
+        return false;
+      } finally {
+        this.cloudSyncInFlight = null;
+      }
+    };
+
+    this.cloudSyncInFlight = runSync();
+    return this.cloudSyncInFlight;
+  }
+
   handleFirestoreError(err) {
     console.error('Error en sincronización Firestore:', err);
     this.syncStatus.error = err.code === 'permission-denied'
@@ -312,7 +575,12 @@ class DataStore {
   // ---------------- CRUD OPERATIONS ----------------
 
   async saveSettings(newSettings) {
+    const prevHash = this.state.settings?.security?.passwordHash || '';
     const merged = mergeSettings(newSettings);
+    if (prevHash && merged.security?.passwordHash && prevHash !== merged.security.passwordHash) {
+      this.cloudMeta.prevAuthHash = prevHash;
+    }
+    this.cloudMeta.settingsUpdatedAt = new Date().toISOString();
     this.state.settings = merged;
     this.saveLocal();
     this.notify();
@@ -321,16 +589,26 @@ class DataStore {
       const { db, fsMod } = this.fb;
       const ref = fsMod.doc(db, 'farms', FARM_ID, 'meta', 'settings');
       await fsMod.setDoc(ref, merged, { merge: true });
+    } else if (this.syncStatus.mode === 'cloud') {
+      this.queueCloudPush();
     }
   }
 
   async saveDoc(colName, item) {
-    const record = { ...item, id: item.id || generateId(colName.slice(0, 4)) };
+    const nowIso = new Date().toISOString();
+    const record = {
+      ...item,
+      id: item.id || generateId(colName.slice(0, 4)),
+      updatedAt: nowIso
+    };
     const idx = this.state[colName].findIndex((x) => x.id === record.id);
     if (idx >= 0) {
       this.state[colName][idx] = record;
     } else {
       this.state[colName].push(record);
+    }
+    if (this.cloudMeta.deleted[colName]?.[record.id]) {
+      delete this.cloudMeta.deleted[colName][record.id];
     }
     this.saveLocal();
     this.notify();
@@ -339,12 +617,18 @@ class DataStore {
       const { db, fsMod } = this.fb;
       const ref = fsMod.doc(db, 'farms', FARM_ID, colName, record.id);
       await fsMod.setDoc(ref, record, { merge: true });
+    } else if (this.syncStatus.mode === 'cloud') {
+      this.queueCloudPush();
     }
     return record;
   }
 
   async deleteDocItem(colName, id) {
     this.state[colName] = this.state[colName].filter((x) => x.id !== id);
+    if (!this.cloudMeta.deleted[colName]) {
+      this.cloudMeta.deleted[colName] = {};
+    }
+    this.cloudMeta.deleted[colName][id] = new Date().toISOString();
     this.saveLocal();
     this.notify();
 
@@ -352,6 +636,8 @@ class DataStore {
       const { db, fsMod } = this.fb;
       const ref = fsMod.doc(db, 'farms', FARM_ID, colName, id);
       await fsMod.deleteDoc(ref);
+    } else if (this.syncStatus.mode === 'cloud') {
+      this.queueCloudPush();
     }
   }
 
@@ -466,12 +752,16 @@ class DataStore {
       mortalities: Array.isArray(backupData.mortalities) ? backupData.mortalities : []
     };
 
+    this.cloudMeta.settingsUpdatedAt = new Date().toISOString();
     this.state = clean;
     this.saveLocal();
     this.notify();
 
     if (this.fb) {
       await this.uploadLocalBackupToFirestore(clean);
+    } else if (this.syncStatus.mode === 'cloud') {
+      this.cloudMeta.pendingCloudSync = true;
+      await this.syncNow({ force: true });
     }
   }
 }

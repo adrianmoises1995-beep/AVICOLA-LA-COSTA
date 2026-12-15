@@ -4,7 +4,7 @@ import { exportToExcel } from './excel-export.js';
 import { renderProduccionView, renderInsumosView } from './views-campo.js';
 import { renderVentasView, renderFinanzasView } from './views-admin.js';
 import { renderConfigView } from './views-config.js';
-import { escapeHtml } from './ui-helpers.js';
+import { escapeHtml, showToast } from './ui-helpers.js';
 import { syncAuthFromSettings, isSessionUnlocked, getStoredAuth } from './auth.js';
 import { renderAuthScreen, lockApp, unlockApp } from './auth-ui.js';
 
@@ -45,7 +45,7 @@ function renderHeaderAndNav(state) {
   if (syncBadge) {
     let cls = 'sync-local';
     let text = '📱 Modo Local';
-    if (syncStatus.mode === 'firebase') {
+    if (syncStatus.mode === 'firebase' || syncStatus.mode === 'cloud') {
       if (!syncStatus.online || syncStatus.pendingWrites) {
         cls = 'sync-pending';
         text = syncStatus.pendingWrites ? '⏳ Offline (Pendiente)' : '📡 Offline (Caché)';
@@ -53,6 +53,11 @@ function renderHeaderAndNav(state) {
         cls = 'sync-ok';
         text = '☁️ Sincronizado';
       }
+      syncBadge.title = 'Toca para sincronizar ahora';
+      syncBadge.style.cursor = 'pointer';
+    } else {
+      syncBadge.title = '';
+      syncBadge.style.cursor = '';
     }
     syncBadge.className = `sync-badge ${cls}`;
     syncBadge.textContent = text;
@@ -122,7 +127,12 @@ function renderApp(state) {
     const needsRender = !authEl || authEl.innerHTML.trim() === '' || uiState.lastRenderedAuthState !== hasAuth;
     if (needsRender) {
       uiState.lastRenderedAuthState = hasAuth;
-      renderAuthScreen(state, () => renderApp(store.getSnapshot()));
+      renderAuthScreen(state, () => {
+        if (store.syncStatus.mode === 'cloud') {
+          store.syncNow({ force: true });
+        }
+        renderApp(store.getSnapshot());
+      });
     }
     return;
   }
@@ -152,6 +162,16 @@ function setupGlobalEvents() {
   document.getElementById('btn-lock-app')?.addEventListener('click', () => {
     uiState.lastRenderedAuthState = null;
     lockApp();
+  });
+
+  document.getElementById('sync-status-badge')?.addEventListener('click', async () => {
+    if (store.syncStatus.mode !== 'cloud') return;
+    const ok = await store.syncNow({ force: true });
+    if (ok) {
+      showToast('Datos sincronizados con la nube');
+    } else {
+      showToast('Sin conexión: cambios guardados localmente', 'warning');
+    }
   });
 
   // PWA Install Prompt

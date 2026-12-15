@@ -1,4 +1,4 @@
-const CACHE_NAME = 'avicola-la-costa-v1.3.0';
+const CACHE_NAME = 'avicola-la-costa-v1.4.0';
 
 const APP_SHELL = [
   './',
@@ -55,8 +55,9 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  // Never intercept Firestore / Google API network calls — Firestore IndexedDB persistence handles them.
+  // Never intercept API or Firestore / Google API network calls.
   if (
+    (url.origin === self.location.origin && url.pathname.startsWith('/api/')) ||
     url.hostname.includes('firestore.googleapis.com') ||
     url.hostname.includes('identitytoolkit.googleapis.com') ||
     url.hostname.includes('securetoken.googleapis.com')

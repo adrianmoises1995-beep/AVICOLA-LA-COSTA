@@ -6,6 +6,9 @@
   "scripts": {
     "build": "node scripts/build-config.mjs"
   },
+  "dependencies": {
+    "@vercel/blob": "^2.0.0"
+  },
   "engines": {
     "node": ">=18.0.0"
   }

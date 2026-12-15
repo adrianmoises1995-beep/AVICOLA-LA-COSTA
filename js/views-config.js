@@ -23,26 +23,37 @@ export function renderConfigView(container, state) {
   const totalAves = getTotalAves(settings, mortalities);
   const fbReady = isFirebaseConfigured();
 
+  const isCloudSynced = syncStatus.mode === 'firebase' || syncStatus.mode === 'cloud';
+  const syncBadgeText = syncStatus.mode === 'firebase'
+    ? '☁️ Firebase Activo'
+    : syncStatus.mode === 'cloud'
+      ? '☁️ Nube Vercel Activa'
+      : '📱 Modo Local';
+  const lastSyncStr = syncStatus.lastSyncedAt
+    ? new Date(syncStatus.lastSyncedAt).toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    : 'Pendiente';
+
   container.innerHTML = `
     <section class="card">
       <div class="card-head">
         <div>
           <h2>🔄 Sincronización y Respaldos</h2>
-          <p class="muted">Conecta ambos celulares en tiempo real con Firebase Firestore</p>
+          <p class="muted">Sincronización en la nube entre ambos teléfonos (Campo Producción y Admin)</p>
         </div>
-        <span class="badge ${syncStatus.mode === 'firebase' ? 'badge-green' : 'badge-amber'}">
-          ${syncStatus.mode === 'firebase' ? '☁️ Firebase Activo' : '📱 Modo Local'}
+        <span class="badge ${isCloudSynced ? 'badge-green' : 'badge-amber'}">
+          ${syncBadgeText}
         </span>
       </div>
 
       <div class="sync-info-box">
         <div><strong>Granja compartida (FARM_ID):</strong> <code>${escapeHtml(FARM_ID)}</code></div>
         <div><strong>Estado red:</strong> ${syncStatus.online ? '🟢 Con Internet' : '🔴 Sin señal (Modo Offline activo)'}</div>
+        ${isCloudSynced ? `<div><strong>Última sincronización:</strong> ${escapeHtml(lastSyncStr)}</div>` : ''}
         ${syncStatus.pendingWrites ? `<div class="text-amber"><strong>⏳ Cambios pendientes:</strong> Se subirán automáticamente al recuperar señal.</div>` : ''}
         ${syncStatus.error ? `<div class="text-red"><strong>⚠️ Aviso:</strong> ${escapeHtml(syncStatus.error)}</div>` : ''}
-        ${!fbReady ? `
+        ${!fbReady && syncStatus.mode !== 'cloud' ? `
           <div class="small muted mt-xs">
-            Para sincronizar ambos teléfonos en tiempo real, configura tus credenciales de Firebase en Vercel o en <code>js/firebase-config.js</code>.
+            Para sincronizar ambos teléfonos en tiempo real, abre la app publicada en Vercel o configura Firebase.
           </div>
         ` : ''}
       </div>
@@ -58,7 +69,10 @@ export function renderConfigView(container, state) {
       </div>
 
       <div class="btn-grid-2 mt-xs">
-        <button type="button" class="btn btn-secondary" id="btn-fb-guide">📖 Guía Firebase + Despliegue</button>
+        ${syncStatus.mode === 'cloud' ? `
+          <button type="button" class="btn btn-primary" id="btn-cloud-sync-now">🔄 Sincronizar Ahora</button>
+        ` : ''}
+        <button type="button" class="btn btn-secondary" id="btn-fb-guide">📖 Guía Firebase (Opcional)</button>
         ${syncStatus.mode === 'firebase' && store.hasLocalOnlyData() ? `
           <button type="button" class="btn btn-secondary" id="btn-push-local">☁️ Subir datos locales a Firebase</button>
         ` : ''}
@@ -255,6 +269,15 @@ export function renderConfigView(container, state) {
       showToast('Respaldo restaurado correctamente');
     } catch (err) {
       showToast('Archivo JSON inválido: ' + err.message, 'error');
+    }
+  });
+
+  container.querySelector('#btn-cloud-sync-now')?.addEventListener('click', async () => {
+    const ok = await store.syncNow({ force: true });
+    if (ok) {
+      showToast('Sincronizado con la nube correctamente');
+    } else {
+      showToast('No se pudo conectar con la nube ahora mismo', 'warning');
     }
   });
 
