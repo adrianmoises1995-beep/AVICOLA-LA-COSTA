@@ -1,6 +1,7 @@
 import { get, put } from '@vercel/blob';
 
-const COLLECTIONS = ['productions', 'sales', 'clients', 'expenses', 'mortalities'];
+const COLLECTIONS = ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'auditLogs'];
+const MAX_AUDIT_LOGS = 200;
 const TOMBSTONE_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 
 function jsonResponse(payload, status = 200) {
@@ -110,6 +111,9 @@ function mergeFarmDocuments(remoteDoc, incomingPayload) {
   for (const col of COLLECTIONS) {
     mergedState[col] = mergeCollection(remoteState[col], incomingState[col], mergedDeleted[col]);
   }
+  mergedState.auditLogs = mergedState.auditLogs
+    .sort((a, b) => String(b.timestamp || b.createdAt || '').localeCompare(String(a.timestamp || a.createdAt || '')))
+    .slice(0, MAX_AUDIT_LOGS);
 
   return {
     version: Date.now(),

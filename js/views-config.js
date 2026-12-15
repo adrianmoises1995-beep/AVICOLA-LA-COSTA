@@ -1,4 +1,13 @@
-import { store, DEFAULT_SETTINGS, EGG_TYPES, generateId } from './store.js';
+import {
+  store,
+  DEFAULT_SETTINGS,
+  EGG_TYPES,
+  generateId,
+  getSavedDeviceName,
+  setSavedDeviceName,
+  getCurrentActorInfo
+} from './store.js';
+import { getSortedAuditLogs, renderAuditListHtml, openAuditModal } from './audit-ui.js';
 import { FARM_ID, isFirebaseConfigured } from './firebase-config.js';
 import { getTotalAves, getGalponStats, getGalponMortalities, getEquivalencias } from './calculations.js';
 import { openCreateGalponModal, openEditGalponModal, unifyGalpones } from './galpon-modals.js';
@@ -72,12 +81,32 @@ export function renderConfigView(container, state) {
         ${syncStatus.mode === 'cloud' ? `
           <button type="button" class="btn btn-primary" id="btn-cloud-sync-now">🔄 Sincronizar Ahora</button>
         ` : ''}
-        <button type="button" class="btn btn-secondary" id="btn-refresh-app">📲 Actualizar App (v1.7)</button>
+        <button type="button" class="btn btn-secondary" id="btn-refresh-app">📲 Actualizar App (v1.8)</button>
         <button type="button" class="btn btn-secondary" id="btn-fb-guide">📖 Guía Firebase (Opcional)</button>
         ${syncStatus.mode === 'firebase' && store.hasLocalOnlyData() ? `
           <button type="button" class="btn btn-secondary" id="btn-push-local">☁️ Subir datos locales a Firebase</button>
         ` : ''}
       </div>
+    </section>
+
+    <section class="card" id="audit-history-card">
+      <div class="card-head">
+        <div>
+          <h3>📜 Histórico de Modificaciones (En Vivo)</h3>
+          <p class="muted">Registro en tiempo real de quién modificó y a qué hora en ambos teléfonos</p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-open-full-audit">Ver todo (${(state.auditLogs || []).length})</button>
+      </div>
+
+      <div class="sync-info-box mb-sm">
+        <div><strong>Identificador de este teléfono:</strong> <span class="badge badge-amber">${escapeHtml(getCurrentActorInfo().actor)}</span></div>
+        <form id="form-cfg-device-actor" class="actor-inline-form mt-xs">
+          <input type="text" id="input-cfg-actor-name" maxlength="28" placeholder="Nombre en este teléfono (Ej: Papá, Sobrino)" value="${escapeHtml(getSavedDeviceName())}" />
+          <button type="submit" class="btn btn-secondary btn-sm">💾 Guardar nombre</button>
+        </form>
+      </div>
+
+      ${renderAuditListHtml(getSortedAuditLogs(state).slice(0, 8), 'Aún no hay modificaciones registradas.')}
     </section>
 
     <section class="card" id="security-settings-card">
@@ -296,6 +325,18 @@ export function renderConfigView(container, state) {
       // ignore
     }
     window.location.reload();
+  });
+
+  container.querySelector('#btn-open-full-audit')?.addEventListener('click', () => {
+    openAuditModal(store.getSnapshot());
+  });
+
+  container.querySelector('#form-cfg-device-actor')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const val = container.querySelector('#input-cfg-actor-name')?.value || '';
+    setSavedDeviceName(val);
+    showToast(`Este teléfono ahora reporta como: ${getCurrentActorInfo().actor}`);
+    renderConfigView(container, store.getSnapshot());
   });
 
   container.querySelector('#btn-push-local')?.addEventListener('click', async () => {

@@ -251,6 +251,22 @@ export function exportToExcel(state) {
   const ws4 = XLSX.utils.aoa_to_sheet(sheet4Rows);
   XLSX.utils.book_append_sheet(wb, ws4, 'Costos y Punto Equilibrio');
 
+  // ---------------- HOJA 5: Histórico de Modificaciones ----------------
+  const sortedLogs = [...(state.auditLogs || [])].sort((a, b) =>
+    String(b.timestamp || b.createdAt || '').localeCompare(String(a.timestamp || a.createdAt || ''))
+  );
+  const sheet5Rows = [
+    ['GRANJA AVÍCOLA LA COSTA - HISTÓRICO DE MODIFICACIONES (AMBOS TELÉFONOS)'],
+    [],
+    ['Fecha y Hora', 'Teléfono / Usuario', 'Acción', 'Módulo', 'Detalle']
+  ];
+  for (const l of sortedLogs) {
+    const dt = l.timestamp ? new Date(l.timestamp).toLocaleString('es-VE') : '';
+    sheet5Rows.push([dt, l.actor || '', l.action || '', l.entity || '', l.summary || '']);
+  }
+  const ws5 = XLSX.utils.aoa_to_sheet(sheet5Rows);
+  XLSX.utils.book_append_sheet(wb, ws5, 'Histórico de Cambios');
+
   const filename = `Avicola_La_Costa_Reporte_${getTodayISO()}.xlsx`;
   XLSX.writeFile(wb, filename);
   showToast(`Excel descargado: ${filename}`);
@@ -290,7 +306,9 @@ export function exportJsonBackup(state) {
     productions: state.productions,
     sales: state.sales,
     clients: state.clients,
-    expenses: state.expenses
+    expenses: state.expenses,
+    mortalities: state.mortalities || [],
+    auditLogs: state.auditLogs || []
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   downloadBlob(blob, `Avicola_La_Costa_Respaldo_${getTodayISO()}.json`);

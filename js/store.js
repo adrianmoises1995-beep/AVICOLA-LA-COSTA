@@ -7,8 +7,72 @@ import {
 } from './auth.js';
 
 const SYNC_API_URL = `/api/sync?farm=${encodeURIComponent(FARM_ID)}`;
-const CLOUD_POLL_INTERVAL_MS = 45000;
-const CLOUD_MIN_PULL_GAP_MS = 8000;
+const CLOUD_POLL_INTERVAL_MS = 25000;
+const CLOUD_MIN_PULL_GAP_MS = 6000;
+const MAX_AUDIT_LOGS = 200;
+const DEVICE_ACTOR_KEY = 'avicola_costa_actor_v1';
+const ROLE_STORAGE_KEY = 'avicola_leo_role_v1';
+
+export function getSavedDeviceName() {
+  try {
+    return (localStorage.getItem(DEVICE_ACTOR_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function setSavedDeviceName(name) {
+  try {
+    const clean = String(name || '').trim();
+    if (clean) {
+      localStorage.setItem(DEVICE_ACTOR_KEY, clean);
+    } else {
+      localStorage.removeItem(DEVICE_ACTOR_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function getCurrentActorInfo() {
+  let role = 'all';
+  try {
+    role = localStorage.getItem(ROLE_STORAGE_KEY) || 'all';
+  } catch {
+    role = 'all';
+  }
+  const roleLabel = role === 'campo'
+    ? 'Campo Producción'
+    : role === 'admin'
+      ? 'Admin'
+      : 'Vista Completa';
+  const customName = getSavedDeviceName();
+  return {
+    role,
+    roleLabel,
+    customName,
+    actor: customName ? `${customName} · ${roleLabel}` : roleLabel
+  };
+}
+
+function summarizeEggDiff(prev, next) {
+  const parts = [];
+  for (const t of EGG_TYPES) {
+    const oldVal = Number(prev?.totalCartonesPorTipo?.[t]) || 0;
+    const newVal = Number(next?.totalCartonesPorTipo?.[t]) || 0;
+    if (oldVal !== newVal) {
+      parts.push(`${t}: ${oldVal}→${newVal}c`);
+    }
+  }
+  return parts;
+}
+
+function summarizeEggCounts(entry) {
+  return EGG_TYPES
+    .filter((t) => (Number(entry?.totalCartonesPorTipo?.[t]) || 0) > 0)
+    .map((t) => `${t}: ${entry.totalCartonesPorTipo[t]}c`)
+    .join(', ');
+}
 
 export const EGG_TYPES = ['Extra', 'A', 'B', 'C'];
 
@@ -121,7 +185,8 @@ class DataStore {
       sales: [],
       clients: [],
       expenses: [],
-      mortalities: []
+      mortalities: [],
+      auditLogs: []
     };
     this.syncStatus = {
       mode: 'local', // 'local' | 'cloud' | 'firebase'
@@ -143,7 +208,8 @@ class DataStore {
         sales: {},
         clients: {},
         expenses: {},
-        mortalities: {}
+        mortalities: {},
+        auditLogs: {}
       }
     };
     this.cloudSyncTimer = null;
@@ -156,7 +222,8 @@ class DataStore {
       sales: false,
       clients: false,
       expenses: false,
-      mortalities: false
+      mortalities: false,
+      auditLogs: false
     };
     this.unsubscribers = [];
   }
@@ -196,6 +263,7 @@ class DataStore {
         this.state.clients = Array.isArray(parsed.clients) ? parsed.clients : [];
         this.state.expenses = Array.isArray(parsed.expenses) ? parsed.expenses : [];
         this.state.mortalities = Array.isArray(parsed.mortalities) ? parsed.mortalities : [];
+        this.state.auditLogs = Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [];
         if (parsed._cloudMeta && typeof parsed._cloudMeta === 'object') {
           this.cloudMeta = {
             ...this.cloudMeta,
@@ -313,7 +381,7 @@ class DataStore {
     this.unsubscribers.push(unsubSettings);
 
     // 2. Collections
-    const cols = ['productions', 'sales', 'clients', 'expenses', 'mortalities'];
+    const cols = ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'auditLogs'];
     for (const colName of cols) {
       const colRef = collection(db, 'farms', FARM_ID, colName);
       const unsub = onSnapshot(
@@ -460,7 +528,8 @@ class DataStore {
       sales: Array.isArray(doc.state.sales) ? doc.state.sales : [],
       clients: Array.isArray(doc.state.clients) ? doc.state.clients : [],
       expenses: Array.isArray(doc.state.expenses) ? doc.state.expenses : [],
-      mortalities: Array.isArray(doc.state.mortalities) ? doc.state.mortalities : []
+      mortalities: Array.isArray(doc.state.mortalities) ? doc.state.mortalities : [],
+      auditLogs: Array.isArray(doc.state.auditLogs) ? doc.state.auditLogs : []
     };
     this.cloudMeta.settingsUpdatedAt = doc.settingsUpdatedAt || this.cloudMeta.settingsUpdatedAt;
     if (doc.deleted) {
@@ -603,7 +672,39 @@ class DataStore {
 
   // ---------------- CRUD OPERATIONS ----------------
 
-  async saveSettings(newSettings) {
+  async recordAudit(action, entity, summary) {
+    const nowIso = new Date().toISOString();
+    const actorInfo = getCurrentActorInfo();
+    const auditRecord = {
+      id: generateId('aud'),
+      timestamp: nowIso,
+      actor: actorInfo.actor,
+      role: actorInfo.role,
+      roleLabel: actorInfo.roleLabel,
+      action,
+      entity,
+      summary,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const nextLogs = [auditRecord, ...(this.state.auditLogs || [])]
+      .sort((a, b) => String(b.timestamp || b.createdAt || '').localeCompare(String(a.timestamp || a.createdAt || '')))
+      .slice(0, MAX_AUDIT_LOGS);
+    this.state.auditLogs = nextLogs;
+    this.saveLocal();
+    this.notify();
+
+    if (this.fb) {
+      const { db, fsMod } = this.fb;
+      const ref = fsMod.doc(db, 'farms', FARM_ID, 'auditLogs', auditRecord.id);
+      await fsMod.setDoc(ref, auditRecord, { merge: true });
+    } else if (this.syncStatus.mode === 'cloud') {
+      this.queueCloudPush();
+    }
+    return auditRecord;
+  }
+
+  async saveSettings(newSettings, opts = {}) {
     const prevHash = this.state.settings?.security?.passwordHash || '';
     const merged = mergeSettings(newSettings);
     if (prevHash && merged.security?.passwordHash && prevHash !== merged.security.passwordHash) {
@@ -620,6 +721,11 @@ class DataStore {
       await fsMod.setDoc(ref, merged, { merge: true });
     } else if (this.syncStatus.mode === 'cloud') {
       this.queueCloudPush();
+    }
+
+    if (!opts.skipAudit) {
+      const desc = opts.auditSummary || 'Actualizó configuración de granja, precios o galpones';
+      await this.recordAudit('config', 'Configuración', desc);
     }
   }
 
@@ -670,32 +776,67 @@ class DataStore {
     }
   }
 
-  addProduction(entry) {
-    return this.saveDoc('productions', {
+  async addProduction(entry) {
+    const saved = await this.saveDoc('productions', {
       ...entry,
       createdAt: entry.createdAt || new Date().toISOString()
     });
+    const per = entry.tipoPeriodo === 'semanal' ? 'Semanal (7d)' : 'Diaria';
+    const tot = EGG_TYPES.reduce((s, t) => s + (Number(saved?.totalCartonesPorTipo?.[t]) || 0), 0);
+    const desglose = summarizeEggCounts(saved);
+    await this.recordAudit(
+      'crear',
+      'Producción',
+      `Registró producción ${per} (${saved.fecha} · ${saved.galponNombre || saved.galponId}): ${tot} cart.${desglose ? ` [${desglose}]` : ''}`
+    );
+    return saved;
   }
 
-  updateProduction(id, entry) {
+  async updateProduction(id, entry) {
     const prev = this.state.productions.find((x) => x.id === id) || {};
-    return this.saveDoc('productions', {
+    const saved = await this.saveDoc('productions', {
       ...prev,
       ...entry,
       id,
       createdAt: prev.createdAt || entry.createdAt || new Date().toISOString()
     });
+    const diffs = summarizeEggDiff(prev, saved);
+    const per = saved.tipoPeriodo === 'semanal' ? 'Semanal (7d)' : 'Diaria';
+    const tot = EGG_TYPES.reduce((s, t) => s + (Number(saved?.totalCartonesPorTipo?.[t]) || 0), 0);
+    const diffText = diffs.length > 0 ? diffs.join(', ') : `Total ${tot} cart.`;
+    await this.recordAudit(
+      'editar',
+      'Producción',
+      `Modificó producción ${per} (${saved.fecha} · ${saved.galponNombre || saved.galponId}): ${diffText}`
+    );
+    return saved;
   }
 
-  deleteProduction(id) {
-    return this.deleteDocItem('productions', id);
+  async deleteProduction(id) {
+    const prev = this.state.productions.find((x) => x.id === id);
+    await this.deleteDocItem('productions', id);
+    if (prev) {
+      const tot = EGG_TYPES.reduce((s, t) => s + (Number(prev?.totalCartonesPorTipo?.[t]) || 0), 0);
+      await this.recordAudit(
+        'eliminar',
+        'Producción',
+        `Eliminó producción (${prev.fecha} · ${prev.galponNombre || prev.galponId}): ${tot} cart.`
+      );
+    }
   }
 
-  addSale(sale) {
-    return this.saveDoc('sales', {
+  async addSale(sale) {
+    const saved = await this.saveDoc('sales', {
       ...sale,
       createdAt: sale.createdAt || new Date().toISOString()
     });
+    const monto = Number(saved.totalVenta || 0).toFixed(2);
+    await this.recordAudit(
+      'crear',
+      'Venta',
+      `Venta a ${saved.clienteNombre || 'Cliente'}: ${saved.cantidad} ${saved.unidad}(s) Tipo ${saved.tipoHuevo} ($${monto} · ${saved.estado})`
+    );
+    return saved;
   }
 
   async markSalePaid(id, fechaCobro) {
@@ -707,44 +848,101 @@ class DataStore {
       fechaCobro: fechaCobro || new Date().toISOString().slice(0, 10),
       cobradoAt: new Date().toISOString()
     };
-    return this.saveDoc('sales', updated);
+    const saved = await this.saveDoc('sales', updated);
+    const monto = Number(saved.totalVenta || 0).toFixed(2);
+    await this.recordAudit(
+      'cobrar',
+      'Venta',
+      `Cobró venta de ${saved.clienteNombre || 'Cliente'} ($${monto} · Tipo ${saved.tipoHuevo})`
+    );
+    return saved;
   }
 
-  deleteSale(id) {
-    return this.deleteDocItem('sales', id);
+  async deleteSale(id) {
+    const prev = this.state.sales.find((x) => x.id === id);
+    await this.deleteDocItem('sales', id);
+    if (prev) {
+      const monto = Number(prev.totalVenta || 0).toFixed(2);
+      await this.recordAudit(
+        'eliminar',
+        'Venta',
+        `Eliminó venta de ${prev.clienteNombre || 'Cliente'} ($${monto} · ${prev.cantidad} ${prev.unidad}(s))`
+      );
+    }
   }
 
-  addOrUpdateClient(client) {
-    return this.saveDoc('clients', {
+  async addOrUpdateClient(client) {
+    const isEdit = Boolean(client?.id && this.state.clients.some((c) => c.id === client.id));
+    const saved = await this.saveDoc('clients', {
       ...client,
       createdAt: client.createdAt || new Date().toISOString()
     });
+    await this.recordAudit(
+      isEdit ? 'editar' : 'crear',
+      'Cliente',
+      `${isEdit ? 'Actualizó' : 'Registró'} cliente: ${saved.nombre}`
+    );
+    return saved;
   }
 
-  deleteClient(id) {
-    return this.deleteDocItem('clients', id);
+  async deleteClient(id) {
+    const prev = this.state.clients.find((x) => x.id === id);
+    await this.deleteDocItem('clients', id);
+    if (prev) {
+      await this.recordAudit('eliminar', 'Cliente', `Eliminó cliente: ${prev.nombre}`);
+    }
   }
 
-  addExpense(expense) {
-    return this.saveDoc('expenses', {
+  async addExpense(expense) {
+    const saved = await this.saveDoc('expenses', {
       ...expense,
       createdAt: expense.createdAt || new Date().toISOString()
     });
+    const monto = Number(saved.total || 0).toFixed(2);
+    await this.recordAudit(
+      'crear',
+      'Insumo / Gasto',
+      `${saved.categoria}: ${saved.descripcion || saved.categoria} ($${monto})`
+    );
+    return saved;
   }
 
-  deleteExpense(id) {
-    return this.deleteDocItem('expenses', id);
+  async deleteExpense(id) {
+    const prev = this.state.expenses.find((x) => x.id === id);
+    await this.deleteDocItem('expenses', id);
+    if (prev) {
+      const monto = Number(prev.total || 0).toFixed(2);
+      await this.recordAudit(
+        'eliminar',
+        'Insumo / Gasto',
+        `Eliminó gasto ${prev.categoria}: ${prev.descripcion || ''} ($${monto})`
+      );
+    }
   }
 
-  addMortality(entry) {
-    return this.saveDoc('mortalities', {
+  async addMortality(entry) {
+    const saved = await this.saveDoc('mortalities', {
       ...entry,
       createdAt: entry.createdAt || new Date().toISOString()
     });
+    await this.recordAudit(
+      'crear',
+      'Mortalidad',
+      `Registró baja en ${saved.galponNombre || saved.galponId}: -${saved.cantidad} ave(s) (${saved.fecha})`
+    );
+    return saved;
   }
 
-  deleteMortality(id) {
-    return this.deleteDocItem('mortalities', id);
+  async deleteMortality(id) {
+    const prev = this.state.mortalities.find((x) => x.id === id);
+    await this.deleteDocItem('mortalities', id);
+    if (prev) {
+      await this.recordAudit(
+        'eliminar',
+        'Mortalidad',
+        `Anuló baja en ${prev.galponNombre || prev.galponId}: ${prev.cantidad} ave(s)`
+      );
+    }
   }
 
   hasLocalOnlyData() {
@@ -769,7 +967,7 @@ class DataStore {
       batch.set(settingsRef, mergeSettings(data.settings), { merge: true });
     }
 
-    for (const colName of ['productions', 'sales', 'clients', 'expenses', 'mortalities']) {
+    for (const colName of ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'auditLogs']) {
       const list = Array.isArray(data[colName]) ? data[colName] : [];
       for (const item of list) {
         const id = item.id || generateId(colName.slice(0, 4));
@@ -788,7 +986,8 @@ class DataStore {
       sales: Array.isArray(backupData.sales) ? backupData.sales : [],
       clients: Array.isArray(backupData.clients) ? backupData.clients : [],
       expenses: Array.isArray(backupData.expenses) ? backupData.expenses : [],
-      mortalities: Array.isArray(backupData.mortalities) ? backupData.mortalities : []
+      mortalities: Array.isArray(backupData.mortalities) ? backupData.mortalities : [],
+      auditLogs: Array.isArray(backupData.auditLogs) ? backupData.auditLogs : []
     };
 
     this.cloudMeta.settingsUpdatedAt = new Date().toISOString();

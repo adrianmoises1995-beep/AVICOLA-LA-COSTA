@@ -7,6 +7,12 @@ import { renderConfigView } from './views-config.js';
 import { escapeHtml, showToast } from './ui-helpers.js';
 import { syncAuthFromSettings, isSessionUnlocked, getStoredAuth } from './auth.js';
 import { renderAuthScreen, lockApp, unlockApp } from './auth-ui.js';
+import {
+  getSortedAuditLogs,
+  formatAuditTimeOnly,
+  openAuditModal,
+  refreshAuditModalIfOpen
+} from './audit-ui.js';
 
 const ROLE_STORAGE_KEY = 'avicola_leo_role_v1';
 
@@ -70,6 +76,28 @@ function renderHeaderAndNav(state) {
   document.querySelectorAll('[data-role-btn]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.roleBtn === uiState.role);
   });
+
+  // Live audit bar (latest modification in real time)
+  const auditBar = document.getElementById('live-audit-bar');
+  if (auditBar) {
+    const logs = getSortedAuditLogs(state);
+    const latest = logs[0];
+    auditBar.hidden = false;
+    if (latest) {
+      const hora = formatAuditTimeOnly(latest.timestamp || latest.createdAt);
+      auditBar.innerHTML = `
+        <span class="live-audit-text">
+          🕒 <strong>${escapeHtml(latest.actor)}</strong>: ${escapeHtml(latest.summary)} · <strong>${escapeHtml(hora)}</strong>
+        </span>
+        <span class="live-audit-btn">📜 Histórico (${logs.length})</span>
+      `;
+    } else {
+      auditBar.innerHTML = `
+        <span class="live-audit-text">🕒 Sin modificaciones registradas aún · Registra o edita para ver el histórico</span>
+        <span class="live-audit-btn">📜 Histórico</span>
+      `;
+    }
+  }
 
   // Visible tabs
   const visibleTabs = getVisibleTabs();
@@ -143,6 +171,7 @@ function renderApp(state) {
   document.body.classList.remove('is-locked');
   renderHeaderAndNav(state);
   renderMainContent(state);
+  refreshAuditModalIfOpen(state);
 }
 
 function setupGlobalEvents() {
@@ -175,6 +204,10 @@ function setupGlobalEvents() {
     } else {
       showToast(store.syncStatus.error || 'Sin conexión: cambios guardados localmente', 'warning');
     }
+  });
+
+  document.getElementById('live-audit-bar')?.addEventListener('click', () => {
+    openAuditModal(store.getSnapshot());
   });
 
   // PWA Install Prompt
