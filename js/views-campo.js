@@ -137,6 +137,15 @@ export function renderProduccionView(container, state, uiState) {
           `;
         }).join('')}
       </div>
+
+      <div class="stock-guard ${supplyInv.separadores.disponible < 0 ? 'guard-warn' : 'guard-ok'} mt-sm">
+        <div>
+          ${supplyInv.separadores.disponible < 0
+            ? `📦 <strong>Separadores vacíos: ${formatNumber(supplyInv.separadores.disponible, 1)} (Faltan ${formatNumber(supplyInv.separadores.faltante, 1)})</strong> · Entradas: ${formatNumber(supplyInv.separadores.inicial + supplyInv.separadores.comprados, 1)} − Consumidos por huevos: ${formatNumber(supplyInv.separadores.consumidos, 1)}`
+            : `📦 <strong>Separadores disponibles para usar: ${formatNumber(supplyInv.separadores.disponible, 1)}</strong> · Entradas: ${formatNumber(supplyInv.separadores.inicial + supplyInv.separadores.comprados, 1)} − Consumidos por huevos: ${formatNumber(supplyInv.separadores.consumidos, 1)}`
+          }
+        </div>
+      </div>
     </section>
 
     <section class="card form-card" id="prod-form-card">
@@ -618,17 +627,17 @@ export function renderProduccionView(container, state, uiState) {
     const tipoTxt = isWeeklyMode ? 'semanal' : 'diaria';
     if (totalCart > 0 && sepRestantes < 0) {
       showToast(
-        `Producción guardada, pero faltan ${formatNumber(Math.abs(sepRestantes), 1)} separadores (stock: ${formatNumber(sepRestantes, 1)})`,
+        `Producción guardada (+${formatNumber(totalCart, 1)} cart. huevos · −${formatNumber(totalCart, 1)} sep.). Faltan ${formatNumber(Math.abs(sepRestantes), 1)} separadores (stock: ${formatNumber(sepRestantes, 1)})`,
         'warning'
       );
     } else if (wasEditing) {
-      showToast(`Registro actualizado (${formatNumber(totalCart, 1)} cart. · stock recalculado)`);
+      showToast(`Registro actualizado (${formatNumber(totalCart, 1)} cart. · quedan ${formatNumber(sepRestantes, 1)} separadores)`);
     } else if (totalCart > 0 && muertasHoy > 0) {
-      showToast(`Producción ${tipoTxt} (+${formatNumber(totalCart, 1)} cart.) y baja (-${muertasHoy} ave) guardadas`);
+      showToast(`Producción ${tipoTxt} (+${formatNumber(totalCart, 1)} cart., −${formatNumber(totalCart, 1)} sep., quedan ${formatNumber(sepRestantes, 1)}) y baja (-${muertasHoy} ave) guardadas`);
     } else if (muertasHoy > 0) {
       showToast(`Mortalidad registrada (-${muertasHoy} ave). Quedan ${aves} activas.`);
     } else {
-      showToast(`Producción ${tipoTxt} guardada (+${formatNumber(totalCart, 1)} cartones al stock)`);
+      showToast(`Producción ${tipoTxt} guardada (+${formatNumber(totalCart, 1)} cart. huevos · −${formatNumber(totalCart, 1)} sep. · quedan ${formatNumber(sepRestantes, 1)} sep.)`);
     }
   });
 
@@ -738,9 +747,10 @@ export function renderInsumosView(container, state, uiState) {
             <span class="badge ${supplyInv.separadores.disponible < 0 ? 'badge-red' : 'badge-green'}">📦 Separadores</span>
             <span class="stock-eggs">${supplyInv.separadores.usaPromedioReal ? `${supplyInv.separadores.comprasCount} compra(s)` : 'Base config.'}</span>
           </div>
-          <div class="stock-main">${formatNumber(supplyInv.separadores.disponible, 1)} disp.</div>
+          <div class="stock-main">${formatNumber(supplyInv.separadores.disponible, 1)} disponibles</div>
           <div class="stock-sub">
-            Ini: ${formatNumber(supplyInv.separadores.inicial, 1)} + Comp: ${formatNumber(supplyInv.separadores.comprados, 1)} − Huevos: <strong>${formatNumber(supplyInv.separadores.consumidos, 1)}</strong>
+            Entradas (Ini + Comp): ${formatNumber(supplyInv.separadores.inicial + supplyInv.separadores.comprados, 1)}
+            <br>Consumidos en huevos: <strong>−${formatNumber(supplyInv.separadores.consumidos, 1)}</strong>
             <br>Costo prom.: <strong>${formatMoney(supplyInv.separadores.costoPromedio, settings)}</strong> / u.
           </div>
           ${supplyInv.separadores.disponible < 0 ? `
@@ -832,7 +842,7 @@ export function renderInsumosView(container, state, uiState) {
         ${(cat === 'Alimento' || cat === 'Separadores') ? `
           <div class="form-row-3">
             <label class="field">
-              <span>${cat === 'Alimento' ? 'Cantidad (Sacos)' : 'Cantidad (Cartones)'}</span>
+              <span>${cat === 'Alimento' ? 'Cantidad comprada (Sacos)' : 'Separadores comprados (Unid.)'}</span>
               <input type="number" id="exp-cantidad" min="0.1" step="any" inputmode="decimal" value="${formQty}" required />
             </label>
             <label class="field">
@@ -844,6 +854,7 @@ export function renderInsumosView(container, state, uiState) {
               <input type="number" id="exp-total" min="0" step="any" inputmode="decimal" value="${formTotal}" required />
             </label>
           </div>
+          ${cat === 'Separadores' ? `<p class="muted small mt-xs">ℹ️ Cada compra suma separadores vacíos al inventario. Cada vez que registras huevos en Producción, se restan automáticamente 1 a 1.</p>` : ''}
         ` : `
           <label class="field">
             <span>Monto Total Pagado (${escapeHtml(settings.moneda || '$')} USD)</span>
@@ -948,8 +959,12 @@ export function renderInsumosView(container, state, uiState) {
     const cur = settings.stockInicialInsumos || {};
     openModal('Ajustar Stock Inicial de Insumos', `
       <form id="modal-supply-init-form" class="list-stack">
+        <p class="muted small">
+          Separadores ya consumidos por huevos producidos: <strong>${formatNumber(supplyInv.separadores.consumidos, 1)}</strong>.
+          <br>Disponible = (Inicial + Comprados) − Consumidos.
+        </p>
         <label class="field">
-          <span>Separadores iniciales disponibles (cartones vacíos)</span>
+          <span>Separadores iniciales (base antes de consumos)</span>
           <input type="number" id="init-sep" min="0" step="any" inputmode="decimal" value="${Number(cur.separadores) || 0}" required />
         </label>
         <label class="field">
