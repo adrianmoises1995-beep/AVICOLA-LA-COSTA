@@ -1,6 +1,7 @@
 import { EGG_TYPES } from './store.js';
 import {
   calculateInventory,
+  calculateSupplyInventory,
   calculateWeeklyTraceability,
   calculateBreakEven,
   calculateClientBalances,
@@ -21,6 +22,7 @@ export function exportToExcel(state) {
   const XLSX = window.XLSX;
   const { settings, productions = [], sales = [], clients = [], expenses = [], mortalities = [] } = state;
   const inv = calculateInventory(state);
+  const supplyInv = calculateSupplyInventory(state);
   const dailyProd = getDailyProductionSummaries(productions, settings, mortalities);
   const weekly = calculateWeeklyTraceability(state);
   const be = calculateBreakEven(state);
@@ -66,6 +68,28 @@ export function exportToExcel(state) {
     '',
     inv.valorInventarioEstimado,
     bcvRate > 0 ? Math.round(inv.valorInventarioEstimado * bcvRate * 100) / 100 : ''
+  ]);
+
+  sheet1Rows.push([]);
+  sheet1Rows.push(['INVENTARIO DE INSUMOS (SEPARADORES Y ALIMENTO)']);
+  sheet1Rows.push(['Insumo', 'Stock Inicial', 'Comprado', 'Consumido', 'Disponible', 'Costo Prom. Unitario (USD)', 'Estado']);
+  sheet1Rows.push([
+    'Separadores / Cartones vacíos',
+    supplyInv.separadores.inicial,
+    supplyInv.separadores.comprados,
+    supplyInv.separadores.consumidos,
+    supplyInv.separadores.disponible,
+    Number(supplyInv.separadores.costoPromedio.toFixed(4)),
+    supplyInv.separadores.disponible < 0 ? `FALTAN ${supplyInv.separadores.faltante}` : 'OK'
+  ]);
+  sheet1Rows.push([
+    'Alimento (Sacos)',
+    supplyInv.alimento.inicial,
+    supplyInv.alimento.comprados,
+    supplyInv.alimento.consumidos,
+    supplyInv.alimento.disponible,
+    Number(supplyInv.alimento.costoPromedio.toFixed(2)),
+    supplyInv.alimento.disponible < 0 ? `FALTAN ${supplyInv.alimento.faltante}` : 'OK'
   ]);
 
   sheet1Rows.push([]);
@@ -245,7 +269,11 @@ export function exportToExcel(state) {
     ['Punto de Equilibrio Operativo/Caja (Cartones/día)', Number(be.peOperativoCartonesDia.toFixed(2)), 'Sin depreciación ni amortización'],
     ['Producción Real Promedio (Cartones/día)', Number(be.promedioRealCartonesDia.toFixed(2)), `Últimos ${be.diasAnalizados} días con registro`],
     ['Producción Real Promedio (Cajas/día)', Number(be.promedioRealCajasDia.toFixed(2)), ''],
-    ['Diferencia vs Punto de Equilibrio (Cartones/día)', Number(be.diferenciaVsEquilibrio.toFixed(2)), be.diferenciaVsEquilibrio >= 0 ? 'POR ENCIMA DEL EQUILIBRIO' : 'POR DEBAJO DEL EQUILIBRIO']
+    ['Diferencia vs Punto de Equilibrio (Cartones/día)', Number(be.diferenciaVsEquilibrio.toFixed(2)), be.diferenciaVsEquilibrio >= 0 ? 'POR ENCIMA DEL EQUILIBRIO' : 'POR DEBAJO DEL EQUILIBRIO'],
+    ['Costo Operativo Real por Cartón (USD)', Number(be.costoOperativoPorCarton.toFixed(2)), `Según ${be.baseCostoSource} y promedio entradas`],
+    ['Costo Contable Completo por Cartón (USD)', Number(be.costoTotalContablePorCarton.toFixed(2)), 'Incluye depreciación + amortización aves'],
+    ['Precio Sugerido +20% Margen por Cartón (USD)', Number(be.precioSugeridoMargen20.toFixed(2)), `Caja: ${Number(be.precioSugeridoMargen20Caja.toFixed(2))}`],
+    ['Precio Sugerido +30% Margen por Cartón (USD)', Number(be.precioSugeridoMargen30.toFixed(2)), `Caja: ${Number(be.precioSugeridoMargen30Caja.toFixed(2))}`]
   ];
 
   const ws4 = XLSX.utils.aoa_to_sheet(sheet4Rows);
@@ -308,6 +336,7 @@ export function exportJsonBackup(state) {
     clients: state.clients,
     expenses: state.expenses,
     mortalities: state.mortalities || [],
+    feedConsumptions: state.feedConsumptions || [],
     auditLogs: state.auditLogs || []
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });

@@ -757,10 +757,33 @@ export function renderFinanzasView(container, state, uiState) {
       </div>
 
       <div class="cost-breakdown-grid mt-sm">
-        <div class="cost-pill"><span>Alimento diario</span><strong>${formatMoney(be.alimentoDiario, settings)}</strong></div>
+        <div class="cost-pill">
+          <span>Alimento diario ${be.usaPromedioRealAlimento ? `(prom. ${be.alimentoComprasCount} comp.)` : '(base)'}</span>
+          <strong>${formatMoney(be.alimentoDiario, settings)}</strong>
+        </div>
+        <div class="cost-pill">
+          <span>Separador / cartón ${be.usaPromedioRealSeparador ? `(prom. ${be.separadorComprasCount} comp.)` : '(base)'}</span>
+          <strong>${formatMoney(be.costoSeparadorPorCarton, settings)}</strong>
+        </div>
         <div class="cost-pill"><span>Fijos diarios</span><strong>${formatMoney(be.fijosOperativosDiarios, settings)}</strong></div>
-        <div class="cost-pill"><span>Depreciación diaria</span><strong>${formatMoney(be.depreciacionDiaria, settings)}</strong></div>
-        <div class="cost-pill"><span>Amortización aves/día</span><strong>${formatMoney(be.amortizacionLoteDiaria, settings)}</strong></div>
+        <div class="cost-pill"><span>Deprec. + Amort./día</span><strong>${formatMoney(be.depreciacionDiaria + be.amortizacionLoteDiaria, settings)}</strong></div>
+      </div>
+
+      <div class="live-summary-bar mt-sm">
+        <div>
+          <span class="muted small">Costo real de 1 cartón (${escapeHtml(be.baseCostoSource)}: ${formatNumber(be.baseCartonesDiaCosto, 1)} cart./día)</span>
+          <strong>
+            Operativo: ${formatMoney(be.costoOperativoPorCarton, settings)} · Contable: ${formatMoney(be.costoTotalContablePorCarton, settings)}
+          </strong>
+          <small class="muted">
+            Equilibrio 0% ganancia: ${formatMoney(be.precioSugeridoEquilibrio, settings)}/cart. (${formatMoney(be.precioSugeridoEquilibrioCaja, settings)}/caja)
+          </small>
+        </div>
+        <div class="text-right">
+          <span class="muted small">Precio sugerido (+20% / +30%)</span>
+          <strong class="text-green">${formatMoney(be.precioSugeridoMargen20, settings)} – ${formatMoney(be.precioSugeridoMargen30, settings)}</strong>
+          <small class="muted">Caja: ${formatMoney(be.precioSugeridoMargen20Caja, settings)} – ${formatMoney(be.precioSugeridoMargen30Caja, settings)}</small>
+        </div>
       </div>
 
       <hr class="divider" />

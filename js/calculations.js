@@ -131,6 +131,88 @@ export function calculateInventory(state) {
   };
 }
 
+/**
+ * Inventario de insumos (Separadores y Alimento) + costo promedio ponderado real
+ * Separadores se consumen automáticamente 1 a 1 con cada cartón de huevos producido.
+ */
+export function calculateSupplyInventory(state) {
+  const { settings, productions = [], expenses = [], feedConsumptions = [] } = state;
+  const ec = settings?.estructuraCostos || {};
+  const initInsumos = settings?.stockInicialInsumos || {};
+
+  let prodCartonesTotal = 0;
+  for (const p of productions) {
+    for (const tipo of EGG_TYPES) {
+      const c = Number(p?.totalCartonesPorTipo?.[tipo]);
+      if (!Number.isNaN(c)) {
+        prodCartonesTotal += c;
+      } else {
+        prodCartonesTotal += toCartones(p?.cajas?.[tipo] || 0, p?.cartones?.[tipo] || 0, settings);
+      }
+    }
+  }
+  prodCartonesTotal = Math.round(prodCartonesTotal * 100) / 100;
+
+  let sepComprados = 0;
+  let sepGastado = 0;
+  let sepComprasCount = 0;
+  let alimComprados = 0;
+  let alimGastado = 0;
+  let alimComprasCount = 0;
+
+  for (const e of expenses) {
+    const qty = Number(e?.cantidad) || 0;
+    const tot = Number(e?.total) || 0;
+    if (e.categoria === 'Separadores') {
+      sepComprados += qty;
+      sepGastado += tot;
+      sepComprasCount += 1;
+    } else if (e.categoria === 'Alimento') {
+      alimComprados += qty;
+      alimGastado += tot;
+      alimComprasCount += 1;
+    }
+  }
+
+  const sepInicial = Number(initInsumos.separadores) || 0;
+  const sepDisponible = Math.round((sepInicial + sepComprados - prodCartonesTotal) * 100) / 100;
+  const sepCostoBase = Number(ec.costoSeparadorPorCarton) || 0;
+  const sepCostoPromedio = sepComprados > 0 ? sepGastado / sepComprados : sepCostoBase;
+
+  const alimInicial = Number(initInsumos.sacosAlimento) || 0;
+  const alimConsumidos = (feedConsumptions || []).reduce((s, f) => s + (Number(f?.cantidad) || 0), 0);
+  const alimDisponible = Math.round((alimInicial + alimComprados - alimConsumidos) * 100) / 100;
+  const alimCostoBase = Number(ec.precioSaco) || 0;
+  const alimCostoPromedio = alimComprados > 0 ? alimGastado / alimComprados : alimCostoBase;
+
+  return {
+    separadores: {
+      inicial: sepInicial,
+      comprados: Math.round(sepComprados * 100) / 100,
+      consumidos: prodCartonesTotal,
+      disponible: sepDisponible,
+      faltante: sepDisponible < 0 ? Math.round(Math.abs(sepDisponible) * 100) / 100 : 0,
+      totalGastado: sepGastado,
+      comprasCount: sepComprasCount,
+      usaPromedioReal: sepComprados > 0,
+      costoPromedio: sepCostoPromedio,
+      valorStock: Math.max(0, sepDisponible) * sepCostoPromedio
+    },
+    alimento: {
+      inicial: alimInicial,
+      comprados: Math.round(alimComprados * 100) / 100,
+      consumidos: Math.round(alimConsumidos * 100) / 100,
+      disponible: alimDisponible,
+      faltante: alimDisponible < 0 ? Math.round(Math.abs(alimDisponible) * 100) / 100 : 0,
+      totalGastado: alimGastado,
+      comprasCount: alimComprasCount,
+      usaPromedioReal: alimComprados > 0,
+      costoPromedio: alimCostoPromedio,
+      valorStock: Math.max(0, alimDisponible) * alimCostoPromedio
+    }
+  };
+}
+
 export function getProductionPeriodInfo(entry) {
   const isWeekly = entry?.tipoPeriodo === 'semanal';
   const dias = isWeekly ? Math.max(1, Number(entry?.diasPeriodo) || 7) : 1;
@@ -438,6 +520,7 @@ export function calculateWeeklyTraceability(state) {
         diasConProduccion: new Set(),
         maxDiasSemanal: 0,
         sacosAlimento: 0,
+        separadoresComprados: 0,
         costoAlimento: 0,
         costoSeparadores: 0,
         costoManoObra: 0,
@@ -484,6 +567,7 @@ export function calculateWeeklyTraceability(state) {
       w.sacosAlimento += Number(e.cantidad) || 0;
       w.costoAlimento += total;
     } else if (e.categoria === 'Separadores') {
+      w.separadoresComprados += Number(e.cantidad) || 0;
       w.costoSeparadores += total;
     } else if (e.categoria === 'Mano de obra') {
       w.costoManoObra += total;
@@ -520,6 +604,8 @@ export function calculateWeeklyTraceability(state) {
         posturaPromedio,
         costoAlimentoPorCaja: produccionCajas > 0 ? w.costoAlimento / produccionCajas : 0,
         costoAlimentoPorCarton: w.produccionCartones > 0 ? w.costoAlimento / w.produccionCartones : 0,
+        costoTotalSemanaPorCarton: w.produccionCartones > 0 ? w.totalInversion / w.produccionCartones : 0,
+        separadoresConsumidos: Math.round(w.produccionCartones * 100) / 100,
         sacosPorCaja: produccionCajas > 0 ? w.sacosAlimento / produccionCajas : 0,
         pctAlimentoSobreValor: w.valorProduccionEstimado > 0
           ? (w.costoAlimento / w.valorProduccionEstimado) * 100
@@ -613,10 +699,15 @@ export function calculateBreakEven(state) {
   const { settings, productions = [], sales = [] } = state;
   const { cartonesPorCaja } = getEquivalencias(settings);
   const ec = settings.estructuraCostos || {};
+  const supplyInv = calculateSupplyInventory(state);
 
   const sacosPorSemana = Number(ec.sacosPorSemana) || 0;
-  const precioSaco = Number(ec.precioSaco) || 0;
-  const costoSeparadorPorCarton = Number(ec.costoSeparadorPorCarton) || 0;
+  const precioSacoConfig = Number(ec.precioSaco) || 0;
+  const costoSeparadorConfig = Number(ec.costoSeparadorPorCarton) || 0;
+  const precioSaco = supplyInv.alimento.usaPromedioReal ? supplyInv.alimento.costoPromedio : precioSacoConfig;
+  const costoSeparadorPorCarton = supplyInv.separadores.usaPromedioReal
+    ? supplyInv.separadores.costoPromedio
+    : costoSeparadorConfig;
   const manoObraMensual = Number(ec.manoObraMensual) || 0;
   const gastosOperativosMensuales = Number(ec.gastosOperativosMensuales) || 0;
 
@@ -705,6 +796,16 @@ export function calculateBreakEven(state) {
     ? todayDaily.totalCartones
     : (todayAny ? todayAny.cartonesPorDia : 0);
 
+  const refCartonesDia = ((Number(settings?.referenciaSemanal?.cajasHuevoSemana) || 0) * cartonesPorCaja) / 7;
+  const baseCartonesDiaCosto = promedioRealCartonesDia > 0 ? promedioRealCartonesDia : refCartonesDia;
+  const baseCostoSource = promedioRealCartonesDia > 0 ? 'producción real' : 'referencia semanal';
+  const costoOperativoPorCarton = baseCartonesDiaCosto > 0
+    ? (totalCostosCajaDiario / baseCartonesDiaCosto) + costoSeparadorPorCarton
+    : 0;
+  const costoTotalContablePorCarton = baseCartonesDiaCosto > 0
+    ? (totalCostosFijosYAlimentoDiario / baseCartonesDiaCosto) + costoSeparadorPorCarton
+    : 0;
+
   return {
     alimentoDiario,
     alimentoMensual,
@@ -715,12 +816,27 @@ export function calculateBreakEven(state) {
     amortizacionLoteDiaria,
     amortizacionLoteMensual,
     costoSeparadorPorCarton,
+    precioSacoEfectivo: precioSaco,
+    usaPromedioRealAlimento: supplyInv.alimento.usaPromedioReal,
+    alimentoComprasCount: supplyInv.alimento.comprasCount,
+    usaPromedioRealSeparador: supplyInv.separadores.usaPromedioReal,
+    separadorComprasCount: supplyInv.separadores.comprasCount,
     totalCostosFijosYAlimentoDiario,
     totalCostosCajaDiario,
     totalMensualCompleto: (totalCostosFijosYAlimentoDiario * 30),
     precioPromedioCarton,
     mixSource,
     margenContribucionCarton,
+    baseCostoSource,
+    baseCartonesDiaCosto,
+    costoOperativoPorCarton,
+    costoTotalContablePorCarton,
+    precioSugeridoEquilibrio: costoTotalContablePorCarton,
+    precioSugeridoEquilibrioCaja: costoTotalContablePorCarton * cartonesPorCaja,
+    precioSugeridoMargen20: costoTotalContablePorCarton * 1.20,
+    precioSugeridoMargen20Caja: costoTotalContablePorCarton * 1.20 * cartonesPorCaja,
+    precioSugeridoMargen30: costoTotalContablePorCarton * 1.30,
+    precioSugeridoMargen30Caja: costoTotalContablePorCarton * 1.30 * cartonesPorCaja,
     peCartonesDia,
     peCajasDia,
     peCartonesSemana: peCartonesDia * 7,

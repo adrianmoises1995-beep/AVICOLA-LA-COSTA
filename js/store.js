@@ -100,6 +100,10 @@ export const DEFAULT_SETTINGS = {
     B: 0,
     C: 0
   },
+  stockInicialInsumos: {
+    sacosAlimento: 0,
+    separadores: 0
+  },
   referenciaSemanal: {
     sacosAlimentoSemana: 3.5,
     cajasHuevoSemana: 3.5
@@ -159,6 +163,7 @@ function mergeSettings(incoming) {
           C: { ...base.precios.C, ...(incoming.precios?.C || {}) }
         },
     stockInicial: { ...base.stockInicial, ...(incoming.stockInicial || {}) },
+    stockInicialInsumos: { ...base.stockInicialInsumos, ...(incoming.stockInicialInsumos || {}) },
     referenciaSemanal: { ...base.referenciaSemanal, ...(incoming.referenciaSemanal || {}) },
     estructuraCostos: isLegacyCopDefaults
       ? base.estructuraCostos
@@ -186,6 +191,7 @@ class DataStore {
       clients: [],
       expenses: [],
       mortalities: [],
+      feedConsumptions: [],
       auditLogs: []
     };
     this.syncStatus = {
@@ -209,6 +215,7 @@ class DataStore {
         clients: {},
         expenses: {},
         mortalities: {},
+        feedConsumptions: {},
         auditLogs: {}
       }
     };
@@ -223,6 +230,7 @@ class DataStore {
       clients: false,
       expenses: false,
       mortalities: false,
+      feedConsumptions: false,
       auditLogs: false
     };
     this.unsubscribers = [];
@@ -263,6 +271,7 @@ class DataStore {
         this.state.clients = Array.isArray(parsed.clients) ? parsed.clients : [];
         this.state.expenses = Array.isArray(parsed.expenses) ? parsed.expenses : [];
         this.state.mortalities = Array.isArray(parsed.mortalities) ? parsed.mortalities : [];
+        this.state.feedConsumptions = Array.isArray(parsed.feedConsumptions) ? parsed.feedConsumptions : [];
         this.state.auditLogs = Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [];
         if (parsed._cloudMeta && typeof parsed._cloudMeta === 'object') {
           this.cloudMeta = {
@@ -381,7 +390,7 @@ class DataStore {
     this.unsubscribers.push(unsubSettings);
 
     // 2. Collections
-    const cols = ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'auditLogs'];
+    const cols = ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'auditLogs'];
     for (const colName of cols) {
       const colRef = collection(db, 'farms', FARM_ID, colName);
       const unsub = onSnapshot(
@@ -529,6 +538,7 @@ class DataStore {
       clients: Array.isArray(doc.state.clients) ? doc.state.clients : [],
       expenses: Array.isArray(doc.state.expenses) ? doc.state.expenses : [],
       mortalities: Array.isArray(doc.state.mortalities) ? doc.state.mortalities : [],
+      feedConsumptions: Array.isArray(doc.state.feedConsumptions) ? doc.state.feedConsumptions : [],
       auditLogs: Array.isArray(doc.state.auditLogs) ? doc.state.auditLogs : []
     };
     this.cloudMeta.settingsUpdatedAt = doc.settingsUpdatedAt || this.cloudMeta.settingsUpdatedAt;
@@ -907,6 +917,26 @@ class DataStore {
     return saved;
   }
 
+  async updateExpense(id, expense) {
+    const prev = this.state.expenses.find((x) => x.id === id) || {};
+    const saved = await this.saveDoc('expenses', {
+      ...prev,
+      ...expense,
+      id,
+      createdAt: prev.createdAt || expense.createdAt || new Date().toISOString()
+    });
+    const oldQty = Number(prev.cantidad) || 0;
+    const newQty = Number(saved.cantidad) || 0;
+    const oldTot = Number(prev.total || 0).toFixed(2);
+    const newTot = Number(saved.total || 0).toFixed(2);
+    await this.recordAudit(
+      'editar',
+      'Insumo / Gasto',
+      `Modificó ${saved.categoria} (${saved.fecha}): ${oldQty}→${newQty} u. · $${oldTot}→$${newTot}`
+    );
+    return saved;
+  }
+
   async deleteExpense(id) {
     const prev = this.state.expenses.find((x) => x.id === id);
     await this.deleteDocItem('expenses', id);
@@ -916,6 +946,31 @@ class DataStore {
         'eliminar',
         'Insumo / Gasto',
         `Eliminó gasto ${prev.categoria}: ${prev.descripcion || ''} ($${monto})`
+      );
+    }
+  }
+
+  async addFeedConsumption(entry) {
+    const saved = await this.saveDoc('feedConsumptions', {
+      ...entry,
+      createdAt: entry.createdAt || new Date().toISOString()
+    });
+    await this.recordAudit(
+      'crear',
+      'Insumo / Gasto',
+      `Consumo de Alimento (${saved.fecha}): -${saved.cantidad} saco(s)${saved.notas ? ` · ${saved.notas}` : ''}`
+    );
+    return saved;
+  }
+
+  async deleteFeedConsumption(id) {
+    const prev = this.state.feedConsumptions.find((x) => x.id === id);
+    await this.deleteDocItem('feedConsumptions', id);
+    if (prev) {
+      await this.recordAudit(
+        'eliminar',
+        'Insumo / Gasto',
+        `Anuló consumo de Alimento (${prev.fecha}): ${prev.cantidad} saco(s)`
       );
     }
   }
@@ -967,7 +1022,7 @@ class DataStore {
       batch.set(settingsRef, mergeSettings(data.settings), { merge: true });
     }
 
-    for (const colName of ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'auditLogs']) {
+    for (const colName of ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'auditLogs']) {
       const list = Array.isArray(data[colName]) ? data[colName] : [];
       for (const item of list) {
         const id = item.id || generateId(colName.slice(0, 4));
@@ -987,6 +1042,7 @@ class DataStore {
       clients: Array.isArray(backupData.clients) ? backupData.clients : [],
       expenses: Array.isArray(backupData.expenses) ? backupData.expenses : [],
       mortalities: Array.isArray(backupData.mortalities) ? backupData.mortalities : [],
+      feedConsumptions: Array.isArray(backupData.feedConsumptions) ? backupData.feedConsumptions : [],
       auditLogs: Array.isArray(backupData.auditLogs) ? backupData.auditLogs : []
     };
 

@@ -1,6 +1,8 @@
 import { store, EGG_TYPES } from './store.js';
 import {
   calculateInventory,
+  calculateSupplyInventory,
+  calculateBreakEven,
   getDailyProductionSummaries,
   calculateWeeklyTraceability,
   getEquivalencias,
@@ -39,7 +41,7 @@ import {
   unifyGalpones,
   openMortalityModal
 } from './galpon-modals.js';
-import { escapeHtml, formatMoney, formatBs, formatNumber, showToast } from './ui-helpers.js';
+import { escapeHtml, formatMoney, formatBs, formatNumber, showToast, openModal, closeModal } from './ui-helpers.js';
 
 export function renderProduccionView(container, state, uiState) {
   const { settings, productions, mortalities = [] } = state;
@@ -74,6 +76,11 @@ export function renderProduccionView(container, state, uiState) {
   const isWeeklyMode = uiState.prodPeriodo === 'semanal';
   const periodDays = isWeeklyMode ? 7 : 1;
   const weekInfo = getWeekBounds(uiState.prodFecha);
+  const supplyInv = calculateSupplyInventory(state);
+  const editingPrevCartones = editingProd
+    ? EGG_TYPES.reduce((s, t) => s + (Number(editingProd?.totalCartonesPorTipo?.[t]) || 0), 0)
+    : 0;
+  const baseDisponiblesSep = Math.round((supplyInv.separadores.disponible + editingPrevCartones) * 100) / 100;
 
   const computePreview = () => {
     let totalCart = 0;
@@ -85,7 +92,8 @@ export function renderProduccionView(container, state, uiState) {
     const aves = Math.max(0, (Number(activeGalpon?.avesActivas) || 0) - muertasHoy);
     const postura = aves > 0 ? (totalHuevos / (aves * periodDays)) * 100 : 0;
     const cartonesPorDia = totalCart / periodDays;
-    return { totalCart, totalHuevos, postura, aves, muertasHoy, periodDays, cartonesPorDia };
+    const sepRestantes = Math.round((baseDisponiblesSep - totalCart) * 100) / 100;
+    return { totalCart, totalHuevos, postura, aves, muertasHoy, periodDays, cartonesPorDia, sepRestantes };
   };
 
   const preview = computePreview();
@@ -252,6 +260,15 @@ export function renderProduccionView(container, state, uiState) {
           </div>
         </div>
 
+        <div class="stock-guard ${preview.sepRestantes < 0 ? 'guard-warn' : 'guard-ok'}" id="prod-sep-guard">
+          <div>
+            ${preview.sepRestantes < 0
+              ? `⚠️ <strong>Faltan ${formatNumber(Math.abs(preview.sepRestantes), 1)} separadores</strong> (quedarás en negativo: <strong>${formatNumber(preview.sepRestantes, 1)}</strong>). Repón o registra la compra en Insumos.`
+              : `📦 Separadores disponibles: <strong>${formatNumber(baseDisponiblesSep, 1)}</strong> → quedarán <strong>${formatNumber(preview.sepRestantes, 1)}</strong> tras este registro.`
+            }
+          </div>
+        </div>
+
         <button type="submit" class="btn btn-primary btn-lg btn-block">
           ${editingProd ? '💾 Guardar Cambios y Actualizar Stock' : '✅ Guardar Producción y Sumar al Stock'}
         </button>
@@ -414,6 +431,13 @@ export function renderProduccionView(container, state, uiState) {
         ? `% Postura semanal (${p.aves} aves × 7d)`
         : `% Postura (${p.aves} aves activas)`;
     }
+    const sepEl = container.querySelector('#prod-sep-guard');
+    if (sepEl) {
+      sepEl.className = `stock-guard ${p.sepRestantes < 0 ? 'guard-warn' : 'guard-ok'}`;
+      sepEl.innerHTML = p.sepRestantes < 0
+        ? `<div>⚠️ <strong>Faltan ${formatNumber(Math.abs(p.sepRestantes), 1)} separadores</strong> (quedarás en negativo: <strong>${formatNumber(p.sepRestantes, 1)}</strong>). Repón o registra la compra en Insumos.</div>`
+        : `<div>📦 Separadores disponibles: <strong>${formatNumber(baseDisponiblesSep, 1)}</strong> → quedarán <strong>${formatNumber(p.sepRestantes, 1)}</strong> tras este registro.</div>`;
+    }
     for (const t of EGG_TYPES) {
       const subEl = container.querySelector(`[data-type-subtotal="${t}"]`);
       if (subEl) {
@@ -532,7 +556,7 @@ export function renderProduccionView(container, state, uiState) {
 
   container.querySelector('#form-produccion')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const { totalCart, totalHuevos, postura, aves, muertasHoy } = computePreview();
+    const { totalCart, totalHuevos, postura, aves, muertasHoy, sepRestantes } = computePreview();
     if (totalCart <= 0 && muertasHoy <= 0) {
       showToast(
         uiState.editingProdId
@@ -592,7 +616,12 @@ export function renderProduccionView(container, state, uiState) {
 
     resetProdFormState(uiState);
     const tipoTxt = isWeeklyMode ? 'semanal' : 'diaria';
-    if (wasEditing) {
+    if (totalCart > 0 && sepRestantes < 0) {
+      showToast(
+        `Producción guardada, pero faltan ${formatNumber(Math.abs(sepRestantes), 1)} separadores (stock: ${formatNumber(sepRestantes, 1)})`,
+        'warning'
+      );
+    } else if (wasEditing) {
       showToast(`Registro actualizado (${formatNumber(totalCart, 1)} cart. · stock recalculado)`);
     } else if (totalCart > 0 && muertasHoy > 0) {
       showToast(`Producción ${tipoTxt} (+${formatNumber(totalCart, 1)} cart.) y baja (-${muertasHoy} ave) guardadas`);
@@ -644,32 +673,141 @@ export function renderProduccionView(container, state, uiState) {
   });
 }
 
+function resetExpenseFormState(uiState, settings) {
+  uiState.editingExpId = null;
+  uiState.expDesc = '';
+  const cat = uiState.expCategoria || 'Alimento';
+  uiState.expCantidad = cat === 'Alimento' ? 1 : cat === 'Separadores' ? 100 : 1;
+  uiState.expUnitario = cat === 'Alimento'
+    ? (Number(settings?.estructuraCostos?.precioSaco) || 0)
+    : cat === 'Separadores'
+      ? (Number(settings?.estructuraCostos?.costoSeparadorPorCarton) || 0)
+      : 0;
+  uiState.expTotal = Math.round(uiState.expCantidad * uiState.expUnitario * 100) / 100;
+}
+
 export function renderInsumosView(container, state, uiState) {
-  const { settings, expenses } = state;
+  const { settings, expenses, feedConsumptions = [] } = state;
   const weekly = calculateWeeklyTraceability(state);
+  const supplyInv = calculateSupplyInventory(state);
+  const be = calculateBreakEven(state);
   const refSacos = Number(settings?.referenciaSemanal?.sacosAlimentoSemana) || 3.5;
   const refCajas = Number(settings?.referenciaSemanal?.cajasHuevoSemana) || 3.5;
 
   if (!uiState.expFecha) uiState.expFecha = getTodayISO();
   if (!uiState.expCategoria) uiState.expCategoria = 'Alimento';
 
+  const editingExp = uiState.editingExpId
+    ? expenses.find((x) => x.id === uiState.editingExpId) || null
+    : null;
+  if (uiState.editingExpId && !editingExp) {
+    uiState.editingExpId = null;
+  }
+
   const cat = uiState.expCategoria;
   const sortedExpenses = [...expenses].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
+  const sortedFeedConsumptions = [...feedConsumptions].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
 
   const defaultUnitCost = cat === 'Alimento'
     ? (Number(settings?.estructuraCostos?.precioSaco) || 0)
     : cat === 'Separadores'
       ? (Number(settings?.estructuraCostos?.costoSeparadorPorCarton) || 0)
       : 0;
+  const formQty = uiState.expCantidad !== undefined ? uiState.expCantidad : (cat === 'Alimento' ? 1 : 100);
+  const formUnit = uiState.expUnitario !== undefined ? uiState.expUnitario : defaultUnitCost;
+  const formTotal = uiState.expTotal !== undefined
+    ? uiState.expTotal
+    : Math.round(formQty * formUnit * 100) / 100;
 
   container.innerHTML = `
-    <section class="card form-card">
+    <section class="card">
       <div class="card-head">
         <div>
-          <h2>🌾 Registrar Compra de Insumos o Gasto</h2>
+          <h2>📦 Inventario Real de Insumos y Costo Promedio</h2>
+          <p class="muted">Los separadores se descuentan automáticamente con cada cartón de huevo reportado</p>
+        </div>
+        <div class="inline-mini-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-adjust-supply-init">⚙️ Stock Inicial</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-add-feed-use">➖ Consumo Alimento</button>
+        </div>
+      </div>
+
+      <div class="stock-grid">
+        <div class="stock-card ${supplyInv.separadores.disponible < 0 ? 'stock-low' : 'stock-ok'}">
+          <div class="stock-card-top">
+            <span class="badge ${supplyInv.separadores.disponible < 0 ? 'badge-red' : 'badge-green'}">📦 Separadores</span>
+            <span class="stock-eggs">${supplyInv.separadores.usaPromedioReal ? `${supplyInv.separadores.comprasCount} compra(s)` : 'Base config.'}</span>
+          </div>
+          <div class="stock-main">${formatNumber(supplyInv.separadores.disponible, 1)} disp.</div>
+          <div class="stock-sub">
+            Ini: ${formatNumber(supplyInv.separadores.inicial, 1)} + Comp: ${formatNumber(supplyInv.separadores.comprados, 1)} − Huevos: <strong>${formatNumber(supplyInv.separadores.consumidos, 1)}</strong>
+            <br>Costo prom.: <strong>${formatMoney(supplyInv.separadores.costoPromedio, settings)}</strong> / u.
+          </div>
+          ${supplyInv.separadores.disponible < 0 ? `
+            <div class="text-red small mt-xs"><strong>⚠️ Faltan ${formatNumber(supplyInv.separadores.faltante, 1)} separadores (negativo). Repón stock.</strong></div>
+          ` : ''}
+        </div>
+
+        <div class="stock-card ${supplyInv.alimento.disponible < 0 ? 'stock-low' : 'stock-ok'}">
+          <div class="stock-card-top">
+            <span class="badge ${supplyInv.alimento.disponible < 0 ? 'badge-red' : 'badge-green'}">🌾 Alimento (Sacos)</span>
+            <span class="stock-eggs">${supplyInv.alimento.usaPromedioReal ? `${supplyInv.alimento.comprasCount} compra(s)` : 'Base config.'}</span>
+          </div>
+          <div class="stock-main">${formatNumber(supplyInv.alimento.disponible, 1)} sacos</div>
+          <div class="stock-sub">
+            Ini: ${formatNumber(supplyInv.alimento.inicial, 1)} + Comp: ${formatNumber(supplyInv.alimento.comprados, 1)} − Uso: <strong>${formatNumber(supplyInv.alimento.consumidos, 1)}</strong>
+            <br>Costo prom.: <strong>${formatMoney(supplyInv.alimento.costoPromedio, settings)}</strong> / saco
+          </div>
+          ${supplyInv.alimento.disponible < 0 ? `
+            <div class="text-red small mt-xs"><strong>⚠️ Faltan ${formatNumber(supplyInv.alimento.faltante, 1)} sacos (negativo).</strong></div>
+          ` : ''}
+        </div>
+      </div>
+
+      <div class="live-summary-bar mt-sm">
+        <div>
+          <span class="muted small">Costo real por cartón (${escapeHtml(be.baseCostoSource)})</span>
+          <strong>Operativo: ${formatMoney(be.costoOperativoPorCarton, settings)} · Contable: ${formatMoney(be.costoTotalContablePorCarton, settings)}</strong>
+        </div>
+        <div class="text-right">
+          <span class="muted small">Venta sugerida (+20% / +30%)</span>
+          <strong class="text-green">${formatMoney(be.precioSugeridoMargen20, settings)} – ${formatMoney(be.precioSugeridoMargen30, settings)}</strong>
+        </div>
+      </div>
+
+      ${sortedFeedConsumptions.length > 0 ? `
+        <div class="list-stack mt-xs">
+          ${sortedFeedConsumptions.slice(0, 5).map((fc) => `
+            <div class="list-item">
+              <div class="list-item-main">
+                <div class="list-title">
+                  <span class="badge badge-amber">🍽️ Consumo Alimento</span>
+                  <strong>${formatShortDateES(fc.fecha)}</strong>
+                  <span>−${formatNumber(fc.cantidad, 1)} saco(s)</span>
+                </div>
+                ${fc.notas ? `<div class="list-sub">${escapeHtml(fc.notas)}</div>` : ''}
+              </div>
+              <button type="button" class="btn btn-ghost-danger btn-sm" data-del-feed="${escapeHtml(fc.id)}" title="Anular consumo">🗑️</button>
+            </div>
+          `).join('')}
+        </div>
+      ` : ''}
+    </section>
+
+    <section class="card form-card" id="exp-form-card">
+      <div class="card-head">
+        <div>
+          <h2>${editingExp ? '✏️ Modificar Compra o Gasto' : '🌾 Registrar Compra de Insumos o Gasto'}</h2>
           <p class="muted">Alimento (sacos), separadores/cartones, mano de obra y otros gastos</p>
         </div>
       </div>
+
+      ${editingExp ? `
+        <div class="edit-banner">
+          <span>✏️ Editando <strong>${escapeHtml(editingExp.categoria)}</strong> del ${formatShortDateES(editingExp.fecha)}. Corrige cantidad, costo unitario o total y guarda.</span>
+          <button type="button" class="btn btn-secondary btn-xs" id="btn-cancel-edit-exp">✕ Cancelar</button>
+        </div>
+      ` : ''}
 
       <div class="segmented-pills four-cols" id="exp-cat-pills">
         ${['Alimento', 'Separadores', 'Mano de obra', 'Otros'].map((c) => `
@@ -687,7 +825,7 @@ export function renderInsumosView(container, state, uiState) {
           </label>
           <label class="field">
             <span>${cat === 'Alimento' ? 'Marca / Proveedor' : 'Descripción'}</span>
-            <input type="text" id="exp-desc" placeholder="${cat === 'Alimento' ? 'Ej: Saco Ponedora 40kg ($32)' : cat === 'Separadores' ? 'Ej: Paca 100 cartones ($10 = $0.10 c/u)' : 'Ej: Pago semanal galponero'}" />
+            <input type="text" id="exp-desc" value="${escapeHtml(uiState.expDesc || '')}" placeholder="${cat === 'Alimento' ? 'Ej: Saco Ponedora 40kg ($32)' : cat === 'Separadores' ? 'Ej: Paca 100 cartones ($10 = $0.10 c/u)' : 'Ej: Pago semanal galponero'}" />
           </label>
         </div>
 
@@ -695,26 +833,26 @@ export function renderInsumosView(container, state, uiState) {
           <div class="form-row-3">
             <label class="field">
               <span>${cat === 'Alimento' ? 'Cantidad (Sacos)' : 'Cantidad (Cartones)'}</span>
-              <input type="number" id="exp-cantidad" min="0.1" step="any" inputmode="decimal" value="${cat === 'Alimento' ? '1' : '100'}" required />
+              <input type="number" id="exp-cantidad" min="0.1" step="any" inputmode="decimal" value="${formQty}" required />
             </label>
             <label class="field">
               <span>Costo Unitario (USD)</span>
-              <input type="number" id="exp-unitario" min="0" step="any" inputmode="decimal" value="${defaultUnitCost}" required />
+              <input type="number" id="exp-unitario" min="0" step="any" inputmode="decimal" value="${formUnit}" required />
             </label>
             <label class="field">
               <span>Total Pagado (USD)</span>
-              <input type="number" id="exp-total" min="0" step="any" inputmode="decimal" value="${cat === 'Alimento' ? defaultUnitCost : Math.round(defaultUnitCost * 100 * 100) / 100}" required />
+              <input type="number" id="exp-total" min="0" step="any" inputmode="decimal" value="${formTotal}" required />
             </label>
           </div>
         ` : `
           <label class="field">
             <span>Monto Total Pagado (${escapeHtml(settings.moneda || '$')} USD)</span>
-            <input type="number" id="exp-total" min="0.01" step="any" inputmode="decimal" placeholder="0.00" required />
+            <input type="number" id="exp-total" min="0.01" step="any" inputmode="decimal" value="${uiState.expTotal || ''}" placeholder="0.00" required />
           </label>
         `}
 
         <button type="submit" class="btn btn-primary btn-lg btn-block">
-          💾 Guardar Gasto / Insumo
+          ${editingExp ? '💾 Guardar Cambios y Recalcular Stock' : '💾 Guardar Gasto / Insumo'}
         </button>
       </form>
     </section>
@@ -735,7 +873,7 @@ export function renderInsumosView(container, state, uiState) {
               <th>Producción</th>
               <th>Alimento (Sacos / $)</th>
               <th>Separadores & M. Obra</th>
-              <th>Alimento vs Producción</th>
+              <th>Costo Real vs Prod.</th>
             </tr>
           </thead>
           <tbody>
@@ -754,15 +892,15 @@ export function renderInsumosView(container, state, uiState) {
                   <br><small class="text-red">${formatMoney(w.costoAlimento, settings)}</small>
                 </td>
                 <td>
-                  <div class="small">Sep: ${formatMoney(w.costoSeparadores, settings)}</div>
+                  <div class="small">Sep: +${formatNumber(w.separadoresComprados, 0)} / −${formatNumber(w.separadoresConsumidos, 1)} u. (${formatMoney(w.costoSeparadores, settings)})</div>
                   <div class="small">M.O.: ${formatMoney(w.costoManoObra, settings)}</div>
                   ${w.costoOtros > 0 ? `<div class="small">Otros: ${formatMoney(w.costoOtros, settings)}</div>` : ''}
                 </td>
                 <td>
                   ${w.produccionCajas > 0 ? `
-                    <div><strong>${formatMoney(w.costoAlimentoPorCaja, settings)}</strong> <small class="muted">/ caja</small></div>
-                    <div class="small muted">${formatMoney(w.costoAlimentoPorCarton, settings)} / cartón · ${w.sacosPorCaja.toFixed(2)} sacos/caja</div>
-                    <div class="small ${w.pctAlimentoSobreValor > 65 ? 'text-red' : 'text-green'}">${w.pctAlimentoSobreValor.toFixed(1)}% del valor prod.</div>
+                    <div><strong>${formatMoney(w.costoTotalSemanaPorCarton, settings)}</strong> <small class="muted">total / cartón</small></div>
+                    <div class="small muted">Alim: ${formatMoney(w.costoAlimentoPorCarton, settings)}/c · ${w.sacosPorCaja.toFixed(2)} sacos/caja</div>
+                    <div class="small ${w.pctAlimentoSobreValor > 65 ? 'text-red' : 'text-green'}">${w.pctAlimentoSobreValor.toFixed(1)}% alimento/valor</div>
                   ` : '<span class="muted small">Sin producción aún</span>'}
                 </td>
               </tr>
@@ -795,7 +933,10 @@ export function renderInsumosView(container, state, uiState) {
                     : ''}
                 </div>
               </div>
-              <button type="button" class="btn btn-ghost-danger btn-sm" data-del-exp="${escapeHtml(e.id)}" title="Eliminar gasto">🗑️</button>
+              <div class="inline-mini-actions">
+                <button type="button" class="btn btn-secondary btn-sm" data-edit-exp="${escapeHtml(e.id)}" title="Editar compra o gasto">✏️ Editar</button>
+                <button type="button" class="btn btn-ghost-danger btn-sm" data-del-exp="${escapeHtml(e.id)}" title="Eliminar gasto">🗑️</button>
+              </div>
             </div>
           `).join('')}
         </div>
@@ -803,15 +944,101 @@ export function renderInsumosView(container, state, uiState) {
     </section>
   `;
 
+  container.querySelector('#btn-adjust-supply-init')?.addEventListener('click', () => {
+    const cur = settings.stockInicialInsumos || {};
+    openModal('Ajustar Stock Inicial de Insumos', `
+      <form id="modal-supply-init-form" class="list-stack">
+        <label class="field">
+          <span>Separadores iniciales disponibles (cartones vacíos)</span>
+          <input type="number" id="init-sep" min="0" step="any" inputmode="decimal" value="${Number(cur.separadores) || 0}" required />
+        </label>
+        <label class="field">
+          <span>Alimento inicial disponible (sacos)</span>
+          <input type="number" id="init-alim" min="0" step="any" inputmode="decimal" value="${Number(cur.sacosAlimento) || 0}" required />
+        </label>
+        <button type="submit" class="btn btn-primary btn-block">💾 Guardar Stock Inicial</button>
+      </form>
+    `, (sheet) => {
+      sheet.querySelector('#modal-supply-init-form')?.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const separadores = Math.max(0, Number(sheet.querySelector('#init-sep').value) || 0);
+        const sacosAlimento = Math.max(0, Number(sheet.querySelector('#init-alim').value) || 0);
+        await store.saveSettings(
+          { ...settings, stockInicialInsumos: { separadores, sacosAlimento } },
+          { auditSummary: `Ajustó stock inicial insumos (Sep: ${separadores}, Alimento: ${sacosAlimento} sacos)` }
+        );
+        closeModal();
+        showToast('Stock inicial de insumos actualizado');
+      });
+    });
+  });
+
+  container.querySelector('#btn-add-feed-use')?.addEventListener('click', () => {
+    openModal('Registrar Consumo de Alimento', `
+      <form id="modal-feed-use-form" class="list-stack">
+        <label class="field">
+          <span>Fecha</span>
+          <input type="date" id="feed-use-fecha" value="${getTodayISO()}" required />
+        </label>
+        <label class="field">
+          <span>Sacos consumidos</span>
+          <input type="number" id="feed-use-qty" min="0.1" step="any" inputmode="decimal" value="1" required />
+        </label>
+        <label class="field">
+          <span>Notas (opcional)</span>
+          <input type="text" id="feed-use-notes" placeholder="Ej: Consumo de la semana Galpón 1" />
+        </label>
+        <button type="submit" class="btn btn-primary btn-block">➖ Descontar de Alimento</button>
+      </form>
+    `, (sheet) => {
+      sheet.querySelector('#modal-feed-use-form')?.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const cantidad = Math.max(0, Number(sheet.querySelector('#feed-use-qty').value) || 0);
+        if (cantidad <= 0) {
+          showToast('Ingresa una cantidad mayor a 0', 'error');
+          return;
+        }
+        await store.addFeedConsumption({
+          fecha: sheet.querySelector('#feed-use-fecha').value || getTodayISO(),
+          cantidad,
+          notas: (sheet.querySelector('#feed-use-notes').value || '').trim()
+        });
+        closeModal();
+        showToast(`Consumo registrado (−${formatNumber(cantidad, 1)} sacos)`);
+      });
+    });
+  });
+
+  container.querySelectorAll('[data-del-feed]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (confirm('¿Anular este consumo de alimento?')) {
+        await store.deleteFeedConsumption(btn.dataset.delFeed);
+        showToast('Consumo de alimento anulado');
+      }
+    });
+  });
+
+  container.querySelector('#btn-cancel-edit-exp')?.addEventListener('click', () => {
+    resetExpenseFormState(uiState, settings);
+    renderInsumosView(container, store.getSnapshot(), uiState);
+    showToast('Edición cancelada');
+  });
+
   container.querySelectorAll('[data-exp-cat]').forEach((btn) => {
     btn.addEventListener('click', () => {
       uiState.expCategoria = btn.dataset.expCat;
+      if (!uiState.editingExpId) {
+        resetExpenseFormState(uiState, settings);
+      }
       renderInsumosView(container, store.getSnapshot(), uiState);
     });
   });
 
   container.querySelector('#exp-fecha')?.addEventListener('change', (e) => {
     uiState.expFecha = e.target.value;
+  });
+  container.querySelector('#exp-desc')?.addEventListener('input', (e) => {
+    uiState.expDesc = e.target.value;
   });
 
   const cantEl = container.querySelector('#exp-cantidad');
@@ -820,12 +1047,23 @@ export function renderInsumosView(container, state, uiState) {
 
   const recalcTotal = () => {
     if (cantEl && unitEl && totalEl) {
-      const t = (Number(cantEl.value) || 0) * (Number(unitEl.value) || 0);
+      uiState.expCantidad = Number(cantEl.value) || 0;
+      uiState.expUnitario = Number(unitEl.value) || 0;
+      const t = uiState.expCantidad * uiState.expUnitario;
       totalEl.value = Math.round(t * 100) / 100;
+      uiState.expTotal = Number(totalEl.value) || 0;
     }
   };
   cantEl?.addEventListener('input', recalcTotal);
   unitEl?.addEventListener('input', recalcTotal);
+  totalEl?.addEventListener('input', () => {
+    uiState.expTotal = Number(totalEl.value) || 0;
+    if (cantEl && unitEl && Number(cantEl.value) > 0) {
+      const avg = uiState.expTotal / Number(cantEl.value);
+      unitEl.value = Math.round(avg * 10000) / 10000;
+      uiState.expUnitario = Number(unitEl.value) || 0;
+    }
+  });
 
   container.querySelector('#form-expense')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -837,22 +1075,50 @@ export function renderInsumosView(container, state, uiState) {
     const cantidad = cantEl ? (Number(cantEl.value) || 1) : 1;
     const costoUnitario = unitEl ? (Number(unitEl.value) || 0) : total;
     const descripcion = (container.querySelector('#exp-desc')?.value || '').trim();
-
-    await store.addExpense({
+    const payload = {
       fecha: container.querySelector('#exp-fecha').value || getTodayISO(),
       categoria: cat,
       descripcion: descripcion || cat,
       cantidad,
       costoUnitario,
       total
-    });
+    };
 
-    showToast(`Gasto guardado: ${cat} (${formatMoney(total, settings)})`);
+    const wasEdit = Boolean(uiState.editingExpId);
+    if (uiState.editingExpId) {
+      await store.updateExpense(uiState.editingExpId, payload);
+    } else {
+      await store.addExpense(payload);
+    }
+
+    resetExpenseFormState(uiState, settings);
+    showToast(wasEdit
+      ? `Compra/gasto actualizado (${cat}: ${formatMoney(total, settings)})`
+      : `Gasto guardado: ${cat} (${formatMoney(total, settings)})`);
+  });
+
+  container.querySelectorAll('[data-edit-exp]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = store.getSnapshot().expenses.find((x) => x.id === btn.dataset.editExp);
+      if (!target) return;
+      uiState.editingExpId = target.id;
+      uiState.expCategoria = target.categoria || 'Alimento';
+      uiState.expFecha = target.fecha || getTodayISO();
+      uiState.expDesc = target.descripcion || '';
+      uiState.expCantidad = Number(target.cantidad) || 1;
+      uiState.expUnitario = Number(target.costoUnitario) || Number(target.total) || 0;
+      uiState.expTotal = Number(target.total) || 0;
+      renderInsumosView(container, store.getSnapshot(), uiState);
+      container.querySelector('#exp-form-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
   });
 
   container.querySelectorAll('[data-del-exp]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (confirm('¿Eliminar este registro de gasto?')) {
+        if (uiState.editingExpId === btn.dataset.delExp) {
+          resetExpenseFormState(uiState, settings);
+        }
         await store.deleteExpense(btn.dataset.delExp);
         showToast('Gasto eliminado');
       }
