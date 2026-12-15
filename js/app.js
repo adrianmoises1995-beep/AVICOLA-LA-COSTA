@@ -46,14 +46,17 @@ function renderHeaderAndNav(state) {
     let cls = 'sync-local';
     let text = '📱 Modo Local';
     if (syncStatus.mode === 'firebase' || syncStatus.mode === 'cloud') {
-      if (!syncStatus.online || syncStatus.pendingWrites) {
+      if (syncStatus.error) {
+        cls = 'sync-pending';
+        text = '⚠️ Sin sincronizar';
+      } else if (!syncStatus.online || syncStatus.pendingWrites) {
         cls = 'sync-pending';
         text = syncStatus.pendingWrites ? '⏳ Offline (Pendiente)' : '📡 Offline (Caché)';
       } else {
         cls = 'sync-ok';
         text = '☁️ Sincronizado';
       }
-      syncBadge.title = 'Toca para sincronizar ahora';
+      syncBadge.title = syncStatus.error || 'Toca para sincronizar ahora';
       syncBadge.style.cursor = 'pointer';
     } else {
       syncBadge.title = '';
@@ -132,7 +135,7 @@ function renderApp(state) {
           store.syncNow({ force: true });
         }
         renderApp(store.getSnapshot());
-      });
+      }, state.syncStatus?.error || '');
     }
     return;
   }
@@ -170,7 +173,7 @@ function setupGlobalEvents() {
     if (ok) {
       showToast('Datos sincronizados con la nube');
     } else {
-      showToast('Sin conexión: cambios guardados localmente', 'warning');
+      showToast(store.syncStatus.error || 'Sin conexión: cambios guardados localmente', 'warning');
     }
   });
 
@@ -197,8 +200,18 @@ function setupGlobalEvents() {
 
 function registerServiceWorker() {
   if ('serviceWorker' in navigator) {
+    let refreshing = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!refreshing) {
+        refreshing = true;
+        window.location.reload();
+      }
+    });
+
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./service-worker.js').catch((err) => {
+      navigator.serviceWorker.register('./service-worker.js').then((reg) => {
+        reg.update().catch(() => {});
+      }).catch((err) => {
         console.warn('No se pudo registrar el Service Worker:', err);
       });
     });

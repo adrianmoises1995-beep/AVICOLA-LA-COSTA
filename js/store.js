@@ -1,5 +1,10 @@
 import { FIREBASE_CONFIG, FARM_ID, isFirebaseConfigured } from './firebase-config.js';
-import { getStoredAuth, isSessionUnlocked } from './auth.js';
+import {
+  getStoredAuth,
+  isSessionUnlocked,
+  setSessionUnlocked,
+  forceAdoptRemoteAuth
+} from './auth.js';
 
 const SYNC_API_URL = `/api/sync?farm=${encodeURIComponent(FARM_ID)}`;
 const CLOUD_POLL_INTERVAL_MS = 45000;
@@ -348,6 +353,32 @@ class DataStore {
     return headers;
   }
 
+  reconcileCloudSecurity(cloudSec, nombreGranja = null) {
+    if (!cloudSec || !cloudSec.passwordHash || !cloudSec.passwordSalt) return false;
+    const localAuth = getStoredAuth(null);
+    if (localAuth?.passwordHash === cloudSec.passwordHash) return false;
+
+    // Si este dispositivo acaba de cambiar la clave intencionalmente, conservar prevAuthHash para autorizar POST
+    if (this.cloudMeta.prevAuthHash && this.cloudMeta.prevAuthHash === cloudSec.passwordHash) {
+      return false;
+    }
+
+    forceAdoptRemoteAuth(cloudSec);
+    this.state.settings = mergeSettings({
+      ...this.state.settings,
+      ...(nombreGranja ? { nombreGranja } : {}),
+      security: cloudSec
+    });
+    if (this.hasLocalOnlyData()) {
+      this.cloudMeta.pendingCloudSync = true;
+      this.syncStatus.pendingWrites = true;
+    }
+    setSessionUnlocked(false);
+    this.syncStatus.error = 'Ingresa la contraseña de la granja para sincronizar con el otro teléfono.';
+    this.saveLocal();
+    return true;
+  }
+
   async initCloudSync() {
     try {
       const res = await fetch(`${SYNC_API_URL}&mode=auth`, { cache: 'no-store' });
@@ -360,16 +391,13 @@ class DataStore {
       if (res.ok) {
         const authMeta = await res.json();
         if (authMeta.security?.passwordHash) {
-          const localAuth = getStoredAuth(null);
-          if (!localAuth || (authMeta.security.updatedAt || '') > (localAuth.updatedAt || '')) {
-            this.state.settings = mergeSettings({
-              ...this.state.settings,
-              nombreGranja: authMeta.nombreGranja || this.state.settings.nombreGranja,
-              security: authMeta.security
-            });
-            this.saveLocal();
-          }
-        } else if (!authMeta.exists && (this.hasLocalOnlyData() || getStoredAuth(this.state.settings))) {
+          this.reconcileCloudSecurity(authMeta.security, authMeta.nombreGranja);
+        }
+        if (!authMeta.exists && (this.hasLocalOnlyData() || getStoredAuth(this.state.settings))) {
+          this.cloudMeta.pendingCloudSync = true;
+          this.syncStatus.pendingWrites = true;
+        } else if (authMeta.exists && !this.cloudMeta.etag && this.hasLocalOnlyData()) {
+          // Primer contacto con la nube teniendo datos locales previos: fusionar en POST tras validar clave
           this.cloudMeta.pendingCloudSync = true;
           this.syncStatus.pendingWrites = true;
         }
@@ -497,10 +525,10 @@ class DataStore {
           if (res.status === 401) {
             const errJson = await res.json().catch(() => ({}));
             if (errJson.security) {
-              this.state.settings = mergeSettings({ ...this.state.settings, security: errJson.security });
-              this.saveLocal();
+              this.reconcileCloudSecurity(errJson.security);
+            } else {
+              this.syncStatus.error = 'Desbloquea la app con la contraseña de la granja para sincronizar.';
             }
-            this.syncStatus.error = 'Desbloquea la app con tu contraseña para sincronizar.';
             this.notify();
             return false;
           }
@@ -519,10 +547,11 @@ class DataStore {
         if (res.status === 401) {
           const errJson = await res.json().catch(() => ({}));
           if (errJson.security) {
-            this.state.settings = mergeSettings({ ...this.state.settings, security: errJson.security });
-            this.saveLocal();
-            this.notify();
+            this.reconcileCloudSecurity(errJson.security);
+          } else {
+            this.syncStatus.error = 'Contraseña requerida para sincronizar.';
           }
+          this.notify();
           return false;
         }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);

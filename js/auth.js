@@ -101,6 +101,12 @@ export function syncAuthFromSettings(settings) {
   }
 }
 
+export function forceAdoptRemoteAuth(sec) {
+  if (!sec || !sec.passwordHash || !sec.passwordSalt) return false;
+  saveLocalAuthOnly(sec);
+  return true;
+}
+
 export async function createPasswordCredentials(password) {
   const salt = bytesToHex(randomBytes(16));
   const hash = await hashPassword(password, salt);

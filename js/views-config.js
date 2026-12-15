@@ -72,6 +72,7 @@ export function renderConfigView(container, state) {
         ${syncStatus.mode === 'cloud' ? `
           <button type="button" class="btn btn-primary" id="btn-cloud-sync-now">🔄 Sincronizar Ahora</button>
         ` : ''}
+        <button type="button" class="btn btn-secondary" id="btn-refresh-app">📲 Actualizar App (v1.5)</button>
         <button type="button" class="btn btn-secondary" id="btn-fb-guide">📖 Guía Firebase (Opcional)</button>
         ${syncStatus.mode === 'firebase' && store.hasLocalOnlyData() ? `
           <button type="button" class="btn btn-secondary" id="btn-push-local">☁️ Subir datos locales a Firebase</button>
@@ -277,8 +278,24 @@ export function renderConfigView(container, state) {
     if (ok) {
       showToast('Sincronizado con la nube correctamente');
     } else {
-      showToast('No se pudo conectar con la nube ahora mismo', 'warning');
+      showToast(store.syncStatus.error || 'No se pudo conectar con la nube ahora mismo', 'warning');
     }
+  });
+
+  container.querySelector('#btn-refresh-app')?.addEventListener('click', async () => {
+    try {
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.update()));
+      }
+    } catch {
+      // ignore
+    }
+    window.location.reload();
   });
 
   container.querySelector('#btn-push-local')?.addEventListener('click', async () => {
