@@ -677,6 +677,16 @@ class DataStore {
     });
   }
 
+  updateProduction(id, entry) {
+    const prev = this.state.productions.find((x) => x.id === id) || {};
+    return this.saveDoc('productions', {
+      ...prev,
+      ...entry,
+      id,
+      createdAt: prev.createdAt || entry.createdAt || new Date().toISOString()
+    });
+  }
+
   deleteProduction(id) {
     return this.deleteDocItem('productions', id);
   }

@@ -9,6 +9,7 @@ import {
   getTotalMortality,
   getProductionPeriodInfo,
   getWeekBounds,
+  splitCajasYCartones,
   toCartones,
   formatCajasYCartones,
   formatShortDateES,
@@ -16,6 +17,22 @@ import {
 } from './calculations.js';
 
 const PROD_PERIOD_STORAGE_KEY = 'avicola_costa_prod_periodo_v1';
+
+function createEmptyProdInputs() {
+  return {
+    Extra: { cajas: 0, cartones: 0 },
+    A: { cajas: 0, cartones: 0 },
+    B: { cajas: 0, cartones: 0 },
+    C: { cajas: 0, cartones: 0 }
+  };
+}
+
+function resetProdFormState(uiState) {
+  uiState.editingProdId = null;
+  uiState.prodInputs = createEmptyProdInputs();
+  uiState.prodMuertas = 0;
+  uiState.prodNotas = '';
+}
 import {
   openCreateGalponModal,
   openEditGalponModal,
@@ -44,12 +61,13 @@ export function renderProduccionView(container, state, uiState) {
   }
   if (uiState.prodMuertas === undefined) uiState.prodMuertas = 0;
   if (!uiState.prodInputs) {
-    uiState.prodInputs = {
-      Extra: { cajas: 0, cartones: 0 },
-      A: { cajas: 0, cartones: 0 },
-      B: { cajas: 0, cartones: 0 },
-      C: { cajas: 0, cartones: 0 }
-    };
+    uiState.prodInputs = createEmptyProdInputs();
+  }
+  const editingProd = uiState.editingProdId
+    ? productions.find((x) => x.id === uiState.editingProdId) || null
+    : null;
+  if (uiState.editingProdId && !editingProd) {
+    uiState.editingProdId = null;
   }
 
   const activeGalpon = galpones.find((g) => g.id === uiState.prodGalponId) || galpones[0];
@@ -113,14 +131,21 @@ export function renderProduccionView(container, state, uiState) {
       </div>
     </section>
 
-    <section class="card form-card">
+    <section class="card form-card" id="prod-form-card">
       <div class="card-head">
         <div>
-          <h2>📝 Registrar Producción ${isWeeklyMode ? 'Semanal (7 días)' : 'Diaria'}</h2>
+          <h2>${editingProd ? '✏️ Modificar Producción Guardada' : `📝 Registrar Producción ${isWeeklyMode ? 'Semanal (7 días)' : 'Diaria'}`}</h2>
           <p class="muted">1 cartón = ${eq.huevosPorCarton} huevos · 1 caja = ${eq.cartonesPorCaja} cartones (${eq.huevosPorCaja} huevos)</p>
         </div>
         ${todaySummary ? `<span class="badge-green">${todaySummary.tipoPeriodo === 'semanal' ? 'Sem.' : 'Hoy'}: ${todaySummary.totalHuevos} huevos (${todaySummary.posturaGeneral.toFixed(1)}%)</span>` : ''}
       </div>
+
+      ${editingProd ? `
+        <div class="edit-banner">
+          <span>✏️ Editando registro del <strong>${formatShortDateES(editingProd.fecha)}</strong> (${escapeHtml(editingProd.galponNombre || editingProd.galponId)}). Modifica las cantidades de Extra, A, B o C y guarda.</span>
+          <button type="button" class="btn btn-secondary btn-xs" id="btn-cancel-edit-prod">✕ Cancelar</button>
+        </div>
+      ` : ''}
 
       <form id="form-produccion">
         <div class="field mb-sm">
@@ -228,7 +253,7 @@ export function renderProduccionView(container, state, uiState) {
         </div>
 
         <button type="submit" class="btn btn-primary btn-lg btn-block">
-          ✅ Guardar Producción y Sumar al Stock
+          ${editingProd ? '💾 Guardar Cambios y Actualizar Stock' : '✅ Guardar Producción y Sumar al Stock'}
         </button>
       </form>
     </section>
@@ -362,7 +387,10 @@ export function renderProduccionView(container, state, uiState) {
                   </div>
                   ${p.notas ? `<div class="list-note">📝 ${escapeHtml(p.notas)}</div>` : ''}
                 </div>
-                <button type="button" class="btn btn-ghost-danger btn-sm" data-del-prod="${escapeHtml(p.id)}" title="Eliminar registro">🗑️</button>
+                <div class="inline-mini-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" data-edit-prod="${escapeHtml(p.id)}" title="Editar cantidades">✏️ Editar</button>
+                  <button type="button" class="btn btn-ghost-danger btn-sm" data-del-prod="${escapeHtml(p.id)}" title="Eliminar registro">🗑️</button>
+                </div>
               </div>
             `;
           }).join('')}
@@ -496,11 +524,22 @@ export function renderProduccionView(container, state, uiState) {
     });
   });
 
+  container.querySelector('#btn-cancel-edit-prod')?.addEventListener('click', () => {
+    resetProdFormState(uiState);
+    renderProduccionView(container, store.getSnapshot(), uiState);
+    showToast('Edición cancelada');
+  });
+
   container.querySelector('#form-produccion')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const { totalCart, totalHuevos, postura, aves, muertasHoy } = computePreview();
     if (totalCart <= 0 && muertasHoy <= 0) {
-      showToast('Ingresa al menos 1 caja/cartón o una baja de ave para guardar.', 'error');
+      showToast(
+        uiState.editingProdId
+          ? 'Ingresa al menos 1 caja/cartón o usa 🗑️ para eliminar el registro.'
+          : 'Ingresa al menos 1 caja/cartón o una baja de ave para guardar.',
+        'error'
+      );
       return;
     }
 
@@ -517,6 +556,7 @@ export function renderProduccionView(container, state, uiState) {
       });
     }
 
+    const wasEditing = Boolean(uiState.editingProdId);
     if (totalCart > 0) {
       const cajas = {};
       const cartones = {};
@@ -527,7 +567,7 @@ export function renderProduccionView(container, state, uiState) {
         totalCartonesPorTipo[t] = toCartones(cajas[t], cartones[t], settings);
       }
 
-      await store.addProduction({
+      const payload = {
         fecha: fechaSel,
         tipoPeriodo: isWeeklyMode ? 'semanal' : 'diaria',
         diasPeriodo: periodDays,
@@ -541,19 +581,20 @@ export function renderProduccionView(container, state, uiState) {
         totalHuevos,
         porcentajePostura: Math.round(postura * 100) / 100,
         notas: (uiState.prodNotas || '').trim()
-      });
+      };
+
+      if (uiState.editingProdId) {
+        await store.updateProduction(uiState.editingProdId, payload);
+      } else {
+        await store.addProduction(payload);
+      }
     }
 
-    uiState.prodInputs = {
-      Extra: { cajas: 0, cartones: 0 },
-      A: { cajas: 0, cartones: 0 },
-      B: { cajas: 0, cartones: 0 },
-      C: { cajas: 0, cartones: 0 }
-    };
-    uiState.prodMuertas = 0;
-    uiState.prodNotas = '';
+    resetProdFormState(uiState);
     const tipoTxt = isWeeklyMode ? 'semanal' : 'diaria';
-    if (totalCart > 0 && muertasHoy > 0) {
+    if (wasEditing) {
+      showToast(`Registro actualizado (${formatNumber(totalCart, 1)} cart. · stock recalculado)`);
+    } else if (totalCart > 0 && muertasHoy > 0) {
       showToast(`Producción ${tipoTxt} (+${formatNumber(totalCart, 1)} cart.) y baja (-${muertasHoy} ave) guardadas`);
     } else if (muertasHoy > 0) {
       showToast(`Mortalidad registrada (-${muertasHoy} ave). Quedan ${aves} activas.`);
@@ -562,9 +603,40 @@ export function renderProduccionView(container, state, uiState) {
     }
   });
 
+  container.querySelectorAll('[data-edit-prod]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = store.getSnapshot().productions.find((x) => x.id === btn.dataset.editProd);
+      if (!target) return;
+      const pInfo = getProductionPeriodInfo(target);
+      uiState.editingProdId = target.id;
+      uiState.prodFecha = target.fecha || getTodayISO();
+      uiState.prodPeriodo = pInfo.tipoPeriodo;
+      if (target.galponId) uiState.prodGalponId = target.galponId;
+      uiState.prodMuertas = 0;
+      uiState.prodNotas = target.notas || '';
+      uiState.prodInputs = createEmptyProdInputs();
+      for (const t of EGG_TYPES) {
+        if (target.cajas?.[t] !== undefined || target.cartones?.[t] !== undefined) {
+          uiState.prodInputs[t] = {
+            cajas: Number(target.cajas?.[t]) || 0,
+            cartones: Number(target.cartones?.[t]) || 0
+          };
+        } else {
+          const sp = splitCajasYCartones(Number(target?.totalCartonesPorTipo?.[t]) || 0, settings);
+          uiState.prodInputs[t] = { cajas: sp.cajas, cartones: sp.cartones };
+        }
+      }
+      renderProduccionView(container, store.getSnapshot(), uiState);
+      container.querySelector('#prod-form-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  });
+
   container.querySelectorAll('[data-del-prod]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (confirm('¿Eliminar este registro de producción? También se descontará del stock disponible.')) {
+        if (uiState.editingProdId === btn.dataset.delProd) {
+          resetProdFormState(uiState);
+        }
         await store.deleteProduction(btn.dataset.delProd);
         showToast('Registro de producción eliminado');
       }
