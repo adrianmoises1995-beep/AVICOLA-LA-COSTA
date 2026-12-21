@@ -896,9 +896,18 @@ export function renderInsumosView(container, state, uiState) {
           <div class="stock-sub">
             Ini: ${formatNumber(supplyInv.alimento.inicial, 1)} + Comp: ${formatNumber(supplyInv.alimento.comprados, 1)} − Uso: <strong>${formatNumber(supplyInv.alimento.consumidos, 1)}</strong>
             <br>Costo prom.: <strong>${formatMoney(supplyInv.alimento.costoPromedio, settings)}</strong> / saco
-            ${supplyInv.alimento.consumoAutoActivo ? `<br>🤖 Auto-descuento desde ${formatShortDateES(supplyInv.alimento.consumoAutoDesde)} (−${formatNumber(supplyInv.alimento.consumoAutoSacos, 2)} s.)` : ''}
+            ${supplyInv.alimento.consumoAutoActivo ? `<br>🤖 Auto-descuento desde ${formatShortDateES(supplyInv.alimento.consumoAutoDesde)} (${supplyInv.alimento.diasAutoTranscurridos} día(s) incl. hoy: −${formatNumber(supplyInv.alimento.consumoAutoSacos, 2)} s.)` : ''}
             ${supplyInv.alimento.diasRestantes !== null ? `<br>⏳ Alcanza para ~<strong>${formatNumber(supplyInv.alimento.diasRestantes, 1)} días</strong> (${formatNumber(supplyInv.alimento.consumoDiario, 2)} sacos/día)` : ''}
           </div>
+          ${!supplyInv.alimento.consumoAutoActivo ? `
+            <div class="mt-xs">
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-consume-feed-today">
+                ${feedConsumptions.some((fc) => fc.fecha === getTodayISO())
+                  ? `✓ Ya hay consumo hoy · ➖ Descontar otro (${formatNumber(supplyInv.alimento.consumoDiario, 2)} s.)`
+                  : `➖ Consumir lo de hoy (−${formatNumber(supplyInv.alimento.consumoDiario, 2)} s.)`}
+              </button>
+            </div>
+          ` : ''}
           ${supplyInv.alimento.disponible < 0 ? `
             <div class="text-red small mt-xs"><strong>⚠️ Faltan ${formatNumber(supplyInv.alimento.faltante, 1)} sacos (negativo).</strong></div>
           ` : (supplyInv.alimento.diasRestantes !== null && supplyInv.alimento.diasRestantes <= 3 ? `
@@ -1133,7 +1142,7 @@ export function renderInsumosView(container, state, uiState) {
         </label>
         <label class="checkbox-field" style="display:flex;align-items:center;gap:8px;cursor:pointer;">
           <input type="checkbox" id="init-auto-alim" ${cur.consumoAlimentoAuto ? 'checked' : ''} />
-          <span>🤖 Descontar alimento automáticamente cada día (${formatNumber(supplyInv.alimento.consumoDiario, 2)} sacos/día)</span>
+          <span>🤖 Descontar alimento automáticamente cada día (incluye el día de inicio · ${formatNumber(supplyInv.alimento.consumoDiario, 2)} sacos/día)</span>
         </label>
         <label class="field" id="wrap-auto-desde" style="${cur.consumoAlimentoAuto ? '' : 'display:none;'}">
           <span>Descontar automáticamente desde</span>
@@ -1172,6 +1181,16 @@ export function renderInsumosView(container, state, uiState) {
         showToast('Stock inicial y consumo de alimento actualizados');
       });
     });
+  });
+
+  container.querySelector('#btn-consume-feed-today')?.addEventListener('click', async () => {
+    const qty = Math.max(0.05, Math.round(supplyInv.alimento.consumoDiario * 100) / 100);
+    await store.addFeedConsumption({
+      fecha: getTodayISO(),
+      cantidad: qty,
+      notas: 'Consumo diario correspondiente'
+    });
+    showToast(`Consumo de hoy descontado (−${formatNumber(qty, 2)} sacos)`);
   });
 
   container.querySelector('#btn-add-feed-use')?.addEventListener('click', () => {

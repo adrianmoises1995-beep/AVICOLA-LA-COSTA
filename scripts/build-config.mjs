@@ -4,7 +4,7 @@ import path from 'node:path';
 const rootDir = process.cwd();
 const outDir = path.join(rootDir, 'dist');
 
-const STATIC_FILES = ['index.html', 'manifest.json', 'service-worker.js'];
+const STATIC_FILES = ['index.html', 'pedir.html', 'manifest.json', 'service-worker.js'];
 const STATIC_DIRS = ['assets', 'css', 'js'];
 
 function copyRecursive(src, dest) {

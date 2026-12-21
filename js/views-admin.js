@@ -39,6 +39,46 @@ function openWhatsAppMessage(phone, text) {
   window.open(url, '_blank', 'noopener');
 }
 
+function buildCatalogOrderUrl(client = null) {
+  const origin = typeof window !== 'undefined' && window.location?.origin?.startsWith('http')
+    ? window.location.origin
+    : 'https://avicola-leo.vercel.app';
+  const url = new URL('/pedir.html', origin);
+  if (client?.nombre && client.nombre !== 'Cliente General') {
+    url.searchParams.set('nombre', client.nombre);
+  }
+  if (client?.telefono) {
+    url.searchParams.set('tel', client.telefono);
+  }
+  return url.toString();
+}
+
+function buildCatalogWhatsAppMessage(state, client = null) {
+  const { settings } = state;
+  const inv = calculateInventory(state);
+  const tasa = Number(settings?.tasaBCV) || 0;
+  const orderLink = buildCatalogOrderUrl(client);
+  const saludo = client?.nombre ? `Hola ${client.nombre},` : '¡Hola!';
+
+  const lines = EGG_TYPES.map((t) => {
+    const disp = inv.byType[t]?.disponibleCartones || 0;
+    const pCart = Number(settings?.precios?.[t]?.carton) || 0;
+    const pCaja = Number(settings?.precios?.[t]?.caja) || 0;
+    if (disp <= 0) return `• Tipo ${t}: Agotado temporalmente`;
+    const bs = tasa > 0 ? ` (${formatBs(pCart, tasa)})` : '';
+    return `• *Tipo ${t}*: ${formatNumber(disp, 1)} cart. disp. → ${formatMoney(pCart, settings)}/cart.${bs} | ${formatMoney(pCaja, settings)}/caja`;
+  });
+
+  return [
+    `🥚 *${settings?.nombreGranja || 'Granja Avícola La Costa'}*`,
+    `${saludo} te comparto nuestra disponibilidad de huevos frescos hoy:`,
+    ...lines,
+    ``,
+    `📲 *Haz tu pedido directo desde este enlace y nos llega al instante:*`,
+    orderLink
+  ].join('\n');
+}
+
 function buildSaleWhatsAppMessage(sale, settings) {
   const nombre = sale.clienteNombre || 'Cliente';
   const tasa = Number(sale.tasaBCV) || Number(settings?.tasaBCV) || 0;
@@ -113,11 +153,14 @@ function buildWeeklyExecutiveReport(state) {
 }
 
 export function renderVentasView(container, state, uiState) {
-  const { settings, sales, clients } = state;
+  const { settings, sales, clients, orders = [] } = state;
   const inv = calculateInventory(state);
   const eq = getEquivalencias(settings);
   const { clientesConSaldo, totalPorCobrar, totalCobrado } = calculateClientBalances(clients, sales);
   const todayISO = getTodayISO();
+  const pendingOrders = [...orders]
+    .filter((o) => o.estado === 'Nuevo')
+    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 
   if (!uiState.saleSubTab) uiState.saleSubTab = 'despacho'; // 'despacho' | 'clientes'
   if (!uiState.saleFecha) uiState.saleFecha = todayISO;
@@ -183,12 +226,51 @@ export function renderVentasView(container, state, uiState) {
     </div>
 
     ${uiState.saleSubTab === 'despacho' ? `
+      ${pendingOrders.length > 0 ? `
+        <section class="card" style="border:2px solid var(--amber, #d97706);">
+          <div class="card-head">
+            <div>
+              <h2>🛍️ Pedidos Recibidos por Catálogo (${pendingOrders.length})</h2>
+              <p class="muted">Enviados por tus clientes desde el enlace de pedidos</p>
+            </div>
+            <span class="badge badge-amber">${pendingOrders.length} nuevo(s)</span>
+          </div>
+          <div class="list-stack">
+            ${pendingOrders.map((ord) => `
+              <div class="list-item sale-pending">
+                <div class="list-item-main">
+                  <div class="list-title">
+                    <strong>${escapeHtml(ord.clienteNombre)}</strong>
+                    ${ord.clienteTelefono ? `<span class="small muted">📱 ${escapeHtml(ord.clienteTelefono)}</span>` : ''}
+                    <span class="badge badge-amber">Nuevo</span>
+                  </div>
+                  <div class="list-sub">
+                    ${formatShortDateES(ord.fecha)} ·
+                    ${(ord.items || []).map((it) => `<strong>${it.cantidad} ${it.unidad}(s) Tipo ${escapeHtml(it.tipoHuevo)}</strong>`).join(' + ')}
+                    · <strong>${formatMoney(ord.totalVenta, settings)}</strong>
+                    ${ord.tasaBCV ? `<br><small class="muted">${formatBs(ord.totalVenta, ord.tasaBCV)}</small>` : ''}
+                  </div>
+                  ${ord.notas ? `<div class="list-note">📝 ${escapeHtml(ord.notas)}</div>` : ''}
+                </div>
+                <div class="list-actions" style="flex-wrap:wrap;">
+                  <button type="button" class="btn btn-primary btn-sm" data-dispatch-order="${escapeHtml(ord.id)}" data-dispatch-estado="Pendiente">✅ Despachar (Fiado)</button>
+                  <button type="button" class="btn btn-pay btn-sm" data-dispatch-order="${escapeHtml(ord.id)}" data-dispatch-estado="Pagado">💰 Despachar Cobrado</button>
+                  ${ord.clienteTelefono ? `<button type="button" class="btn btn-secondary btn-sm" data-wa-order="${escapeHtml(ord.id)}">📲 WA</button>` : ''}
+                  <button type="button" class="btn btn-ghost-danger btn-sm" data-cancel-order="${escapeHtml(ord.id)}" title="Cancelar pedido">✕</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </section>
+      ` : ''}
+
       <section class="card form-card">
         <div class="card-head">
           <div>
             <h2>🚚 Nueva Venta / Despacho</h2>
             <p class="muted">Descuenta automáticamente del inventario disponible</p>
           </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-send-catalog-wa">📲 Enviar Catálogo / Link</button>
         </div>
 
         <form id="form-venta">
@@ -393,6 +475,8 @@ export function renderVentasView(container, state, uiState) {
                   ${c.telefono ? `
                     <a class="btn btn-secondary btn-sm" href="tel:${escapeHtml(c.telefono)}">📞 Llamar</a>
                   ` : ''}
+                  <button type="button" class="btn btn-secondary btn-sm" data-edit-client="${escapeHtml(c.id)}">✏️ Editar</button>
+                  <button type="button" class="btn btn-secondary btn-sm" data-wa-catalog-client="${escapeHtml(c.id)}">📲 Catálogo</button>
                   ${c.saldoPendiente > 0 ? `
                     <button type="button" class="btn btn-secondary btn-sm" data-wa-debtor="${escapeHtml(c.id)}">📲 Cobrar WA</button>
                   ` : (c.telefono ? `
@@ -417,23 +501,24 @@ export function renderVentasView(container, state, uiState) {
     });
   });
 
-  // Quick client modal
-  const openNewClientModal = () => {
-    openModal('Nuevo Cliente', `
+  // Quick create / edit client modal
+  const openClientModal = (existingClient = null) => {
+    const isEdit = Boolean(existingClient);
+    openModal(isEdit ? 'Editar Cliente' : 'Nuevo Cliente', `
       <form id="modal-client-form" class="modal-form">
         <label class="field">
           <span>Nombre completo o negocio *</span>
-          <input type="text" id="mc-nombre" placeholder="Ej: Tienda Don Carlos" required />
+          <input type="text" id="mc-nombre" value="${escapeHtml(existingClient?.nombre || '')}" placeholder="Ej: Tienda Don Carlos" required />
         </label>
         <label class="field">
           <span>Teléfono / WhatsApp</span>
-          <input type="tel" id="mc-tel" placeholder="Ej: 3001234567" />
+          <input type="tel" id="mc-tel" value="${escapeHtml(existingClient?.telefono || '')}" placeholder="Ej: 04141234567" />
         </label>
         <label class="field">
           <span>Dirección o nota (opcional)</span>
-          <input type="text" id="mc-notas" placeholder="Ej: Entrega los martes y viernes" />
+          <input type="text" id="mc-notas" value="${escapeHtml(existingClient?.notas || '')}" placeholder="Ej: Entrega los martes y viernes" />
         </label>
-        <button type="submit" class="btn btn-primary btn-lg btn-block">💾 Guardar Cliente</button>
+        <button type="submit" class="btn btn-primary btn-lg btn-block">💾 ${isEdit ? 'Guardar Cambios' : 'Guardar Cliente'}</button>
       </form>
     `, (sheet) => {
       sheet.querySelector('#mc-nombre')?.focus();
@@ -441,20 +526,151 @@ export function renderVentasView(container, state, uiState) {
         ev.preventDefault();
         const nombre = sheet.querySelector('#mc-nombre').value.trim();
         if (!nombre) return;
-        const saved = await store.addOrUpdateClient({
+        const payload = {
           nombre,
           telefono: sheet.querySelector('#mc-tel').value.trim(),
           notas: sheet.querySelector('#mc-notas').value.trim()
-        });
+        };
+        if (existingClient && !existingClient.isAdHoc) {
+          payload.id = existingClient.id;
+          payload.createdAt = existingClient.createdAt;
+        }
+        const saved = await store.addOrUpdateClient(payload);
         uiState.saleClienteId = saved.id;
         closeModal();
-        showToast(`Cliente agregado: ${nombre}`);
+        showToast(isEdit ? `Cliente actualizado: ${nombre}` : `Cliente agregado: ${nombre}`);
       });
     });
   };
 
-  container.querySelector('#btn-quick-client')?.addEventListener('click', openNewClientModal);
-  container.querySelector('#btn-add-client-dir')?.addEventListener('click', openNewClientModal);
+  container.querySelector('#btn-quick-client')?.addEventListener('click', () => openClientModal(null));
+  container.querySelector('#btn-add-client-dir')?.addEventListener('click', () => openClientModal(null));
+
+  container.querySelectorAll('[data-edit-client]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = clientesConSaldo.find((c) => c.id === btn.dataset.editClient);
+      if (target) openClientModal(target);
+    });
+  });
+
+  container.querySelector('#btn-send-catalog-wa')?.addEventListener('click', () => {
+    const snap = store.getSnapshot();
+    const selId = container.querySelector('#sale-cliente')?.value || '';
+    const selClient = clientesConSaldo.find((c) => c.id === selId) || null;
+    const msg = buildCatalogWhatsAppMessage(snap, selClient);
+    const catalogUrl = buildCatalogOrderUrl(selClient);
+    openModal('Enviar Catálogo e Inventario por WhatsApp', `
+      <div class="list-stack">
+        <p class="muted small">Comparte tu stock en vivo para que el cliente seleccione sus cartones y el pedido llegue directo a tu app:</p>
+        <label class="field">
+          <span>Enlace directo de pedidos</span>
+          <input type="text" readonly value="${escapeHtml(catalogUrl)}" id="cat-url-input" />
+        </label>
+        <textarea rows="10" readonly style="width:100%;font-family:inherit;font-size:0.88rem;padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--surface-alt, #f8fafc);color:var(--text);">${escapeHtml(msg)}</textarea>
+        <div class="form-row-2">
+          <button type="button" class="btn btn-secondary btn-block" id="btn-copy-cat-msg">📋 Copiar Mensaje</button>
+          <button type="button" class="btn btn-primary btn-block" id="btn-open-cat-wa">📲 Enviar WhatsApp</button>
+        </div>
+      </div>
+    `, (sheet) => {
+      sheet.querySelector('#btn-copy-cat-msg')?.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(msg);
+          showToast('Catálogo y enlace copiados');
+        } catch {
+          showToast('Copia el texto manualmente', 'warning');
+        }
+      });
+      sheet.querySelector('#btn-open-cat-wa')?.addEventListener('click', () => {
+        openWhatsAppMessage(selClient?.telefono || '', msg);
+      });
+    });
+  });
+
+  container.querySelectorAll('[data-wa-catalog-client]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const client = clientesConSaldo.find((c) => c.id === btn.dataset.waCatalogClient);
+      if (!client) return;
+      const msg = buildCatalogWhatsAppMessage(store.getSnapshot(), client);
+      openWhatsAppMessage(client.telefono || '', msg);
+    });
+  });
+
+  container.querySelectorAll('[data-dispatch-order]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const snap = store.getSnapshot();
+      const ord = (snap.orders || []).find((o) => o.id === btn.dataset.dispatchOrder);
+      if (!ord) return;
+      const estado = btn.dataset.dispatchEstado === 'Pagado' ? 'Pagado' : 'Pendiente';
+      const tasaSold = Number(snap.settings?.tasaBCV) || Number(ord.tasaBCV) || 0;
+
+      // Buscar o crear cliente para conservar su teléfono en el directorio
+      const normPhone = normalizeWhatsAppPhone(ord.clienteTelefono || '');
+      const normName = String(ord.clienteNombre || '').trim().toLowerCase();
+      let matchedClient = (snap.clients || []).find((c) =>
+        (normPhone && normalizeWhatsAppPhone(c.telefono) === normPhone) ||
+        (normName && String(c.nombre || '').trim().toLowerCase() === normName)
+      );
+      if (!matchedClient && ord.clienteNombre) {
+        matchedClient = await store.addOrUpdateClient({
+          nombre: ord.clienteNombre,
+          telefono: ord.clienteTelefono || '',
+          notas: 'Registrado desde Portal Pedidos'
+        });
+      }
+
+      const fechaDisp = getTodayISO();
+      for (const it of (ord.items || [])) {
+        const totCart = Number(it.totalCartones) || 0;
+        const totHuevos = Math.round(totCart * eq.huevosPorCarton);
+        const totVenta = Math.round((Number(it.subtotal) || (Number(it.cantidad) * Number(it.precioUnitario))) * 100) / 100;
+        await store.addSale({
+          fecha: fechaDisp,
+          clienteId: matchedClient?.id || null,
+          clienteNombre: matchedClient?.nombre || ord.clienteNombre,
+          tipoHuevo: it.tipoHuevo,
+          unidad: it.unidad,
+          cantidad: Number(it.cantidad) || 0,
+          totalCartones: totCart,
+          totalHuevos: totHuevos,
+          precioUnitario: Number(it.precioUnitario) || 0,
+          totalVenta: totVenta,
+          tasaBCV: tasaSold,
+          totalBs: tasaSold > 0 ? Math.round(totVenta * tasaSold * 100) / 100 : 0,
+          estado,
+          fechaCobro: estado === 'Pagado' ? fechaDisp : null,
+          notas: ord.notas ? `Pedido web: ${ord.notas}` : 'Pedido desde catálogo web'
+        });
+      }
+
+      await store.markOrderDispatched(ord.id, estado);
+      showToast(`Pedido de ${ord.clienteNombre} despachado (${estado}) y descontado del stock`);
+    });
+  });
+
+  container.querySelectorAll('[data-wa-order]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const snap = store.getSnapshot();
+      const ord = (snap.orders || []).find((o) => o.id === btn.dataset.waOrder);
+      if (!ord) return;
+      const itemsTxt = (ord.items || []).map((it) => `${it.cantidad} ${it.unidad}(s) Tipo ${it.tipoHuevo}`).join(', ');
+      const msg = [
+        `🥚 *${snap.settings?.nombreGranja || 'Granja Avícola La Costa'}*`,
+        `Hola ${ord.clienteNombre}, recibimos tu pedido (${itemsTxt} · ${formatMoney(ord.totalVenta, snap.settings)}).`,
+        `Te confirmamos en breve para coordinar la entrega. ¡Gracias!`
+      ].join('\n');
+      openWhatsAppMessage(ord.clienteTelefono || '', msg);
+    });
+  });
+
+  container.querySelectorAll('[data-cancel-order]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (confirm('¿Cancelar este pedido recibido?')) {
+        await store.cancelOrder(btn.dataset.cancelOrder);
+        showToast('Pedido cancelado');
+      }
+    });
+  });
 
   // Despacho form bindings
   container.querySelector('#sale-cliente')?.addEventListener('change', (e) => {

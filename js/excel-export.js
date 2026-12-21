@@ -349,6 +349,7 @@ export function exportJsonBackup(state) {
     mortalities: state.mortalities || [],
     feedConsumptions: state.feedConsumptions || [],
     losses: state.losses || [],
+    orders: state.orders || [],
     auditLogs: state.auditLogs || []
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });

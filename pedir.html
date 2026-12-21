@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#B45309" />
+  <title>Catálogo y Pedidos — Granja Avícola La Costa</title>
+  <link rel="icon" type="image/svg+xml" href="./assets/icons/icon.svg" />
+  <link rel="apple-touch-icon" href="./assets/icons/apple-touch-icon.png" />
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-top">
+      <div class="brand">
+        <span class="brand-logo" aria-hidden="true">🥚</span>
+        <div>
+          <h1 id="order-farm-name">Granja Avícola La Costa</h1>
+          <p id="order-farm-sub" class="brand-sub">Catálogo en vivo y pedidos directos</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-reload-catalog">🔄 Actualizar</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="order-main" class="main-content" style="padding-bottom:32px;">
+    <section class="card">
+      <p class="empty-state">Cargando disponibilidad en tiempo real...</p>
+    </section>
+  </main>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="./js/pedir.js"></script>
+</body>
+</html>

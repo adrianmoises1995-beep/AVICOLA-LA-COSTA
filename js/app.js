@@ -111,11 +111,12 @@ function renderHeaderAndNav(state) {
   }
 
   const navEl = document.getElementById('bottom-nav');
+  const newOrdersCount = (state.orders || []).filter((o) => o.estado === 'Nuevo').length;
   if (navEl) {
     navEl.innerHTML = visibleTabs.map((t) => `
       <button type="button" class="nav-tab ${t.id === uiState.activeTab ? 'active' : ''}" data-tab-id="${escapeHtml(t.id)}">
         <span class="nav-icon">${t.icon}</span>
-        <span class="nav-label">${escapeHtml(t.label)}</span>
+        <span class="nav-label">${escapeHtml(t.id === 'ventas' && newOrdersCount > 0 ? `${t.label} (${newOrdersCount})` : t.label)}</span>
       </button>
     `).join('');
 

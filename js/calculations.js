@@ -213,7 +213,9 @@ export function calculateSupplyInventory(state) {
   if (consumoAutoActivo && consumoAutoDesde) {
     const startDt = parseISODate(consumoAutoDesde);
     const todayDt = parseISODate(getTodayISO());
-    diasAutoTranscurridos = Math.max(0, Math.floor((todayDt - startDt) / 86400000));
+    if (todayDt >= startDt) {
+      diasAutoTranscurridos = Math.floor((todayDt - startDt) / 86400000) + 1;
+    }
   }
   const consumoAutoSacos = Math.round(diasAutoTranscurridos * alimConsumoDiario * 100) / 100;
 
@@ -354,9 +356,10 @@ export function getDailyProductionSummaries(productions = [], settings, mortalit
  */
 export function calculateClientBalances(clients = [], sales = []) {
   const map = new Map();
+  const byName = new Map();
 
   for (const c of clients) {
-    map.set(c.id, {
+    const entry = {
       ...c,
       totalComprado: 0,
       totalPagado: 0,
@@ -365,11 +368,19 @@ export function calculateClientBalances(clients = [], sales = []) {
       pendientesCount: 0,
       ultimaCompra: null,
       ventas: []
-    });
+    };
+    map.set(c.id, entry);
+    const norm = String(c.nombre || '').trim().toLowerCase();
+    if (norm && !byName.has(norm)) {
+      byName.set(norm, c.id);
+    }
   }
 
   for (const s of sales) {
-    const key = s.clienteId || `nombre:${s.clienteNombre || 'Cliente General'}`;
+    const normName = String(s.clienteNombre || '').trim().toLowerCase();
+    const key = (s.clienteId && map.has(s.clienteId))
+      ? s.clienteId
+      : (normName && byName.has(normName) ? byName.get(normName) : (s.clienteId || `nombre:${s.clienteNombre || 'Cliente General'}`));
     if (!map.has(key)) {
       map.set(key, {
         id: key,

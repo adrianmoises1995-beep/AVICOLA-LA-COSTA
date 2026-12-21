@@ -199,6 +199,7 @@ class DataStore {
       mortalities: [],
       feedConsumptions: [],
       losses: [],
+      orders: [],
       auditLogs: []
     };
     this.syncStatus = {
@@ -225,6 +226,7 @@ class DataStore {
         mortalities: {},
         feedConsumptions: {},
         losses: {},
+        orders: {},
         auditLogs: {}
       }
     };
@@ -241,6 +243,7 @@ class DataStore {
       mortalities: false,
       feedConsumptions: false,
       losses: false,
+      orders: false,
       auditLogs: false
     };
     this.unsubscribers = [];
@@ -300,6 +303,7 @@ class DataStore {
         this.state.mortalities = Array.isArray(parsed.mortalities) ? parsed.mortalities : [];
         this.state.feedConsumptions = Array.isArray(parsed.feedConsumptions) ? parsed.feedConsumptions : [];
         this.state.losses = Array.isArray(parsed.losses) ? parsed.losses : [];
+        this.state.orders = Array.isArray(parsed.orders) ? parsed.orders : [];
         this.state.auditLogs = Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [];
         if (parsed._cloudMeta && typeof parsed._cloudMeta === 'object') {
           this.cloudMeta = {
@@ -418,7 +422,7 @@ class DataStore {
     this.unsubscribers.push(unsubSettings);
 
     // 2. Collections
-    const cols = ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'losses', 'auditLogs'];
+    const cols = ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'losses', 'orders', 'auditLogs'];
     for (const colName of cols) {
       const colRef = collection(db, 'farms', FARM_ID, colName);
       const unsub = onSnapshot(
@@ -568,6 +572,7 @@ class DataStore {
       mortalities: Array.isArray(doc.state.mortalities) ? doc.state.mortalities : [],
       feedConsumptions: Array.isArray(doc.state.feedConsumptions) ? doc.state.feedConsumptions : [],
       losses: Array.isArray(doc.state.losses) ? doc.state.losses : [],
+      orders: Array.isArray(doc.state.orders) ? doc.state.orders : [],
       auditLogs: Array.isArray(doc.state.auditLogs) ? doc.state.auditLogs : []
     };
     this.cloudMeta.settingsUpdatedAt = doc.settingsUpdatedAt || this.cloudMeta.settingsUpdatedAt;
@@ -1104,6 +1109,49 @@ class DataStore {
     }
   }
 
+  async markOrderDispatched(orderId, note = '') {
+    const order = this.state.orders.find((o) => o.id === orderId);
+    if (!order) return null;
+    const saved = await this.saveDoc('orders', {
+      ...order,
+      estado: 'Despachado',
+      despachadoAt: new Date().toISOString()
+    });
+    await this.recordAudit(
+      'editar',
+      'Pedido Cliente',
+      `Despachó pedido de ${saved.clienteNombre}${note ? ` (${note})` : ''}`
+    );
+    return saved;
+  }
+
+  async cancelOrder(orderId) {
+    const order = this.state.orders.find((o) => o.id === orderId);
+    if (!order) return null;
+    const saved = await this.saveDoc('orders', {
+      ...order,
+      estado: 'Cancelado'
+    });
+    await this.recordAudit(
+      'editar',
+      'Pedido Cliente',
+      `Canceló pedido de ${saved.clienteNombre}`
+    );
+    return saved;
+  }
+
+  async deleteOrder(orderId) {
+    const prev = this.state.orders.find((x) => x.id === orderId);
+    await this.deleteDocItem('orders', orderId);
+    if (prev) {
+      await this.recordAudit(
+        'eliminar',
+        'Pedido Cliente',
+        `Eliminó pedido de ${prev.clienteNombre}`
+      );
+    }
+  }
+
   hasLocalOnlyData() {
     return (
       this.state.productions.length > 0 ||
@@ -1111,7 +1159,8 @@ class DataStore {
       this.state.clients.length > 0 ||
       this.state.expenses.length > 0 ||
       this.state.mortalities.length > 0 ||
-      this.state.losses.length > 0
+      this.state.losses.length > 0 ||
+      this.state.orders.length > 0
     );
   }
 
@@ -1127,7 +1176,7 @@ class DataStore {
       batch.set(settingsRef, mergeSettings(data.settings), { merge: true });
     }
 
-    for (const colName of ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'losses', 'auditLogs']) {
+    for (const colName of ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'losses', 'orders', 'auditLogs']) {
       const list = Array.isArray(data[colName]) ? data[colName] : [];
       for (const item of list) {
         const id = item.id || generateId(colName.slice(0, 4));
@@ -1149,6 +1198,7 @@ class DataStore {
       mortalities: Array.isArray(backupData.mortalities) ? backupData.mortalities : [],
       feedConsumptions: Array.isArray(backupData.feedConsumptions) ? backupData.feedConsumptions : [],
       losses: Array.isArray(backupData.losses) ? backupData.losses : [],
+      orders: Array.isArray(backupData.orders) ? backupData.orders : [],
       auditLogs: Array.isArray(backupData.auditLogs) ? backupData.auditLogs : []
     };
 
