@@ -1,4 +1,4 @@
-import { EGG_TYPES } from './store.js';
+import { EGG_TYPES, normalizeClientName } from './store.js';
 
 export function getEquivalencias(settings) {
   const huevosPorCarton = Math.max(1, Number(settings?.equivalencias?.huevosPorCarton) || 30);
@@ -370,14 +370,14 @@ export function calculateClientBalances(clients = [], sales = []) {
       ventas: []
     };
     map.set(c.id, entry);
-    const norm = String(c.nombre || '').trim().toLowerCase();
+    const norm = normalizeClientName(c.nombre);
     if (norm && !byName.has(norm)) {
       byName.set(norm, c.id);
     }
   }
 
   for (const s of sales) {
-    const normName = String(s.clienteNombre || '').trim().toLowerCase();
+    const normName = normalizeClientName(s.clienteNombre);
     const key = (s.clienteId && map.has(s.clienteId))
       ? s.clienteId
       : (normName && byName.has(normName) ? byName.get(normName) : (s.clienteId || `nombre:${s.clienteNombre || 'Cliente General'}`));

@@ -20,6 +20,23 @@ function sanitizeFarmId(raw) {
   return clean || 'avicola-leo';
 }
 
+function normalizeClientName(name) {
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizePhoneKey(phone) {
+  let d = String(phone || '').replace(/\D/g, '');
+  if (!d) return '';
+  if (d.startsWith('0') && d.length === 11) d = `58${d.slice(1)}`;
+  if (d.length === 10 && d.startsWith('4')) d = `58${d}`;
+  return d;
+}
+
 function getItemTimestamp(item) {
   if (!item || typeof item !== 'object') return '';
   return String(item.updatedAt || item.cobradoAt || item.createdAt || '');
@@ -284,11 +301,13 @@ export async function POST(request) {
 
       const clienteNombre = String(payload?.clienteNombre || '').trim().slice(0, 80);
       const clienteTelefono = String(payload?.clienteTelefono || '').trim().slice(0, 30);
+      const phoneKey = normalizePhoneKey(clienteTelefono);
+      const nameKey = normalizeClientName(clienteNombre);
       const notas = String(payload?.notas || '').trim().slice(0, 240);
       const rawItems = Array.isArray(payload?.items) ? payload.items : [];
 
-      if (!clienteNombre || rawItems.length === 0) {
-        return jsonResponse({ ok: false, error: 'invalid_order_input' }, 400);
+      if (clienteNombre.length < 2 || phoneKey.length < 7 || rawItems.length === 0) {
+        return jsonResponse({ ok: false, error: 'missing_client_contact_or_items' }, 400);
       }
 
       const catalog = buildPublicCatalog(remote.data);
@@ -348,6 +367,30 @@ export async function POST(request) {
       };
 
       const nextDoc = JSON.parse(JSON.stringify(remote.data));
+      if (!Array.isArray(nextDoc.state.clients)) nextDoc.state.clients = [];
+      let matchedClient = nextDoc.state.clients.find((c) => {
+        const cPhone = normalizePhoneKey(c?.telefono);
+        const cName = normalizeClientName(c?.nombre);
+        return (phoneKey && cPhone && cPhone === phoneKey) || (nameKey && cName && cName === nameKey);
+      });
+      if (matchedClient) {
+        if (!String(matchedClient.telefono || '').trim() && clienteTelefono) {
+          matchedClient.telefono = clienteTelefono;
+          matchedClient.updatedAt = nowISO;
+        }
+      } else {
+        matchedClient = {
+          id: `cli_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          nombre: clienteNombre,
+          telefono: clienteTelefono,
+          notas: notas || 'Registrado desde Portal Pedidos',
+          createdAt: nowISO,
+          updatedAt: nowISO
+        };
+        nextDoc.state.clients.push(matchedClient);
+      }
+      newOrder.clienteId = matchedClient.id;
+
       if (!Array.isArray(nextDoc.state.orders)) nextDoc.state.orders = [];
       nextDoc.state.orders.unshift(newOrder);
 

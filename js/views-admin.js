@@ -237,24 +237,26 @@ export function renderVentasView(container, state, uiState) {
           </div>
           <div class="list-stack">
             ${pendingOrders.map((ord) => `
-              <div class="list-item sale-pending">
-                <div class="list-item-main">
-                  <div class="list-title">
-                    <strong>${escapeHtml(ord.clienteNombre)}</strong>
-                    ${ord.clienteTelefono ? `<span class="small muted">📱 ${escapeHtml(ord.clienteTelefono)}</span>` : ''}
-                    <span class="badge badge-amber">Nuevo</span>
+              <div class="order-card">
+                <div class="client-top">
+                  <div>
+                    <strong class="client-name">${escapeHtml(ord.clienteNombre)}</strong>
+                    ${ord.clienteTelefono ? `<div class="small muted">📱 ${escapeHtml(ord.clienteTelefono)}</div>` : ''}
                   </div>
-                  <div class="list-sub">
-                    ${formatShortDateES(ord.fecha)} ·
-                    ${(ord.items || []).map((it) => `<strong>${it.cantidad} ${it.unidad}(s) Tipo ${escapeHtml(it.tipoHuevo)}</strong>`).join(' + ')}
-                    · <strong>${formatMoney(ord.totalVenta, settings)}</strong>
-                    ${ord.tasaBCV ? `<br><small class="muted">${formatBs(ord.totalVenta, ord.tasaBCV)}</small>` : ''}
+                  <div class="text-right">
+                    <span class="badge badge-amber">Nuevo pedido</span>
+                    <div class="small muted mt-xs">${formatShortDateES(ord.fecha)}</div>
                   </div>
-                  ${ord.notas ? `<div class="list-note">📝 ${escapeHtml(ord.notas)}</div>` : ''}
                 </div>
-                <div class="list-actions" style="flex-wrap:wrap;">
+                <div class="list-sub">
+                  ${(ord.items || []).map((it) => `<strong>${it.cantidad} ${it.unidad}(s) Tipo ${escapeHtml(it.tipoHuevo)}</strong>`).join(' + ')}
+                  · <strong>${formatMoney(ord.totalVenta, settings)}</strong>
+                  ${ord.tasaBCV ? ` <span class="muted">(${formatBs(ord.totalVenta, ord.tasaBCV)})</span>` : ''}
+                </div>
+                ${ord.notas ? `<div class="list-note">📝 ${escapeHtml(ord.notas)}</div>` : ''}
+                <div class="order-actions">
                   <button type="button" class="btn btn-primary btn-sm" data-dispatch-order="${escapeHtml(ord.id)}" data-dispatch-estado="Pendiente">✅ Despachar (Fiado)</button>
-                  <button type="button" class="btn btn-pay btn-sm" data-dispatch-order="${escapeHtml(ord.id)}" data-dispatch-estado="Pagado">💰 Despachar Cobrado</button>
+                  <button type="button" class="btn btn-pay btn-sm" data-dispatch-order="${escapeHtml(ord.id)}" data-dispatch-estado="Pagado">💰 Cobrado</button>
                   ${ord.clienteTelefono ? `<button type="button" class="btn btn-secondary btn-sm" data-wa-order="${escapeHtml(ord.id)}">📲 WA</button>` : ''}
                   <button type="button" class="btn btn-ghost-danger btn-sm" data-cancel-order="${escapeHtml(ord.id)}" title="Cancelar pedido">✕</button>
                 </div>
@@ -526,19 +528,33 @@ export function renderVentasView(container, state, uiState) {
         ev.preventDefault();
         const nombre = sheet.querySelector('#mc-nombre').value.trim();
         if (!nombre) return;
+        const telefono = sheet.querySelector('#mc-tel').value.trim();
+        const excludeId = existingClient && !existingClient.isAdHoc ? existingClient.id : null;
+        const dup = store.findExistingClient({ nombre, telefono, excludeId });
+        if (dup) {
+          showToast(
+            `El cliente "${dup.client.nombre}" ya está registrado (${dup.matchedBy === 'telefono' ? 'mismo teléfono' : 'mismo nombre'}). Edita su ficha existente.`,
+            'warning'
+          );
+          return;
+        }
         const payload = {
           nombre,
-          telefono: sheet.querySelector('#mc-tel').value.trim(),
+          telefono,
           notas: sheet.querySelector('#mc-notas').value.trim()
         };
-        if (existingClient && !existingClient.isAdHoc) {
+        if (excludeId) {
           payload.id = existingClient.id;
           payload.createdAt = existingClient.createdAt;
         }
-        const saved = await store.addOrUpdateClient(payload);
-        uiState.saleClienteId = saved.id;
-        closeModal();
-        showToast(isEdit ? `Cliente actualizado: ${nombre}` : `Cliente agregado: ${nombre}`);
+        try {
+          const saved = await store.addOrUpdateClient(payload);
+          uiState.saleClienteId = saved.id;
+          closeModal();
+          showToast(isEdit ? `Cliente actualizado: ${nombre}` : `Cliente agregado: ${nombre}`);
+        } catch (err) {
+          showToast(err.message || 'No se pudo guardar el cliente', 'warning');
+        }
       });
     });
   };
@@ -553,46 +569,91 @@ export function renderVentasView(container, state, uiState) {
     });
   });
 
-  container.querySelector('#btn-send-catalog-wa')?.addEventListener('click', () => {
+  const openSendCatalogModal = (preClient = null) => {
     const snap = store.getSnapshot();
-    const selId = container.querySelector('#sale-cliente')?.value || '';
-    const selClient = clientesConSaldo.find((c) => c.id === selId) || null;
-    const msg = buildCatalogWhatsAppMessage(snap, selClient);
-    const catalogUrl = buildCatalogOrderUrl(selClient);
+    const initNombre = preClient?.nombre && preClient.nombre !== 'Cliente General' ? preClient.nombre : '';
+    const initTel = preClient?.telefono || '';
+    const initialMsg = buildCatalogWhatsAppMessage(snap, initNombre ? { nombre: initNombre, telefono: initTel } : null);
     openModal('Enviar Catálogo e Inventario por WhatsApp', `
       <div class="list-stack">
-        <p class="muted small">Comparte tu stock en vivo para que el cliente seleccione sus cartones y el pedido llegue directo a tu app:</p>
-        <label class="field">
-          <span>Enlace directo de pedidos</span>
-          <input type="text" readonly value="${escapeHtml(catalogUrl)}" id="cat-url-input" />
-        </label>
-        <textarea rows="10" readonly style="width:100%;font-family:inherit;font-size:0.88rem;padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--surface-alt, #f8fafc);color:var(--text);">${escapeHtml(msg)}</textarea>
+        <p class="muted small">El enlace del catálogo exige al cliente colocar su <strong>nombre y teléfono obligatorio</strong> antes de enviar su pedido a la app.</p>
+        <div class="form-row-2">
+          <label class="field">
+            <span>Nombre del cliente *</span>
+            <input type="text" id="cat-cli-nombre" value="${escapeHtml(initNombre)}" placeholder="Ej: Tienda Don Carlos" />
+          </label>
+          <label class="field">
+            <span>WhatsApp del cliente *</span>
+            <input type="tel" id="cat-cli-tel" value="${escapeHtml(initTel)}" placeholder="Ej: 04141234567" />
+          </label>
+        </div>
+        <textarea id="cat-msg-preview" rows="9" readonly style="width:100%;font-family:inherit;font-size:0.86rem;padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--surface-alt, #f8fafc);color:var(--text);">${escapeHtml(initialMsg)}</textarea>
         <div class="form-row-2">
           <button type="button" class="btn btn-secondary btn-block" id="btn-copy-cat-msg">📋 Copiar Mensaje</button>
           <button type="button" class="btn btn-primary btn-block" id="btn-open-cat-wa">📲 Enviar WhatsApp</button>
         </div>
       </div>
     `, (sheet) => {
+      const nomEl = sheet.querySelector('#cat-cli-nombre');
+      const telEl = sheet.querySelector('#cat-cli-tel');
+      const msgEl = sheet.querySelector('#cat-msg-preview');
+      const buildCurrentMsg = () => {
+        const nom = (nomEl?.value || '').trim();
+        const tel = (telEl?.value || '').trim();
+        return buildCatalogWhatsAppMessage(store.getSnapshot(), nom || tel ? { nombre: nom, telefono: tel } : null);
+      };
+      const refreshMsg = () => {
+        if (msgEl) msgEl.value = buildCurrentMsg();
+      };
+      nomEl?.addEventListener('input', refreshMsg);
+      telEl?.addEventListener('input', refreshMsg);
+
       sheet.querySelector('#btn-copy-cat-msg')?.addEventListener('click', async () => {
+        const text = buildCurrentMsg();
         try {
-          await navigator.clipboard.writeText(msg);
+          await navigator.clipboard.writeText(text);
           showToast('Catálogo y enlace copiados');
         } catch {
           showToast('Copia el texto manualmente', 'warning');
         }
       });
-      sheet.querySelector('#btn-open-cat-wa')?.addEventListener('click', () => {
-        openWhatsAppMessage(selClient?.telefono || '', msg);
+      sheet.querySelector('#btn-open-cat-wa')?.addEventListener('click', async () => {
+        const nom = (nomEl?.value || '').trim();
+        const tel = (telEl?.value || '').trim();
+        if (nom.length < 2 || tel.replace(/\D/g, '').length < 7) {
+          showToast('Ingresa el nombre y WhatsApp del cliente para enviárselo (o usa "Copiar Mensaje" para difusión).', 'warning');
+          if (nom.length < 2) nomEl?.focus();
+          else telEl?.focus();
+          return;
+        }
+        await store.addOrUpdateClient({
+          nombre: nom,
+          telefono: tel,
+          notas: 'Catálogo enviado por WhatsApp',
+          _allowMergeExisting: true
+        });
+        openWhatsAppMessage(tel, buildCurrentMsg());
       });
     });
+  };
+
+  container.querySelector('#btn-send-catalog-wa')?.addEventListener('click', () => {
+    const selId = container.querySelector('#sale-cliente')?.value || '';
+    const selClient = clientesConSaldo.find((c) => c.id === selId) || null;
+    openSendCatalogModal(selClient);
   });
 
   container.querySelectorAll('[data-wa-catalog-client]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const client = clientesConSaldo.find((c) => c.id === btn.dataset.waCatalogClient);
       if (!client) return;
+      if (!normalizeWhatsAppPhone(client.telefono)) {
+        showToast(`Agrega el WhatsApp de ${client.nombre} para enviarle el catálogo.`, 'warning');
+        openSendCatalogModal(client);
+        return;
+      }
       const msg = buildCatalogWhatsAppMessage(store.getSnapshot(), client);
-      openWhatsAppMessage(client.telefono || '', msg);
+      openWhatsAppMessage(client.telefono, msg);
     });
   });
 
@@ -604,18 +665,21 @@ export function renderVentasView(container, state, uiState) {
       const estado = btn.dataset.dispatchEstado === 'Pagado' ? 'Pagado' : 'Pendiente';
       const tasaSold = Number(snap.settings?.tasaBCV) || Number(ord.tasaBCV) || 0;
 
-      // Buscar o crear cliente para conservar su teléfono en el directorio
-      const normPhone = normalizeWhatsAppPhone(ord.clienteTelefono || '');
-      const normName = String(ord.clienteNombre || '').trim().toLowerCase();
-      let matchedClient = (snap.clients || []).find((c) =>
-        (normPhone && normalizeWhatsAppPhone(c.telefono) === normPhone) ||
-        (normName && String(c.nombre || '').trim().toLowerCase() === normName)
-      );
+      // Buscar o guardar cliente sin duplicar
+      let matchedClient = ord.clienteId
+        ? (snap.clients || []).find((c) => c.id === ord.clienteId)
+        : null;
       if (!matchedClient && ord.clienteNombre) {
         matchedClient = await store.addOrUpdateClient({
           nombre: ord.clienteNombre,
           telefono: ord.clienteTelefono || '',
-          notas: 'Registrado desde Portal Pedidos'
+          notas: 'Registrado desde Portal Pedidos',
+          _allowMergeExisting: true
+        });
+      } else if (matchedClient && !String(matchedClient.telefono || '').trim() && ord.clienteTelefono) {
+        matchedClient = await store.addOrUpdateClient({
+          ...matchedClient,
+          telefono: ord.clienteTelefono
         });
       }
 

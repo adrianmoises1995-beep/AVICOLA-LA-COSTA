@@ -179,7 +179,7 @@ function renderCatalog() {
         </div>
       </div>
 
-      <div class="egg-inputs-grid">
+      <div class="egg-input-grid">
         ${EGG_TYPES.map((tipo) => {
           const st = cat.stock?.[tipo] || { disponibleCartones: 0, disponibleHuevos: 0 };
           const pCart = Number(cat.precios?.[tipo]?.carton) || 0;
@@ -226,21 +226,23 @@ function renderCatalog() {
         </div>
       </div>
 
-      <form id="form-public-order">
+      <form id="form-public-order" novalidate>
         <div class="form-row-2">
           <label class="field">
-            <span>Tu Nombre o Negocio *</span>
-            <input type="text" id="pub-nombre" value="${escapeHtml(orderState.nombre)}" placeholder="Ej: Abasto El Sol" required />
+            <span>Tu Nombre o Negocio * (Obligatorio)</span>
+            <input type="text" id="pub-nombre" minlength="2" maxlength="80" value="${escapeHtml(orderState.nombre)}" placeholder="Ej: Abasto El Sol" required />
           </label>
           <label class="field">
-            <span>Tu WhatsApp / Teléfono *</span>
-            <input type="tel" id="pub-tel" value="${escapeHtml(orderState.telefono)}" placeholder="Ej: 04141234567" required />
+            <span>Tu WhatsApp / Teléfono * (Obligatorio)</span>
+            <input type="tel" id="pub-tel" minlength="7" maxlength="20" inputmode="tel" value="${escapeHtml(orderState.telefono)}" placeholder="Ej: 04141234567" required />
           </label>
         </div>
         <label class="field">
           <span>Dirección o nota de entrega (opcional)</span>
-          <input type="text" id="pub-notas" value="${escapeHtml(orderState.notas)}" placeholder="Ej: Retiro en la tarde / Entrega en calle principal" />
+          <input type="text" id="pub-notas" maxlength="240" value="${escapeHtml(orderState.notas)}" placeholder="Ej: Retiro en la tarde / Entrega en calle principal" />
         </label>
+
+        <div id="pub-form-error" class="stock-guard guard-warn mt-xs" style="display:none;"></div>
 
         <div class="live-summary-bar mt-sm" id="pub-order-summary">
           <div>
@@ -315,15 +317,31 @@ function renderCatalog() {
 
   main.querySelector('#form-public-order')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const errBox = main.querySelector('#pub-form-error');
+    const showErr = (msg, focusSel = '') => {
+      if (errBox) {
+        errBox.style.display = '';
+        errBox.textContent = `⚠️ ${msg}`;
+      }
+      showToast(msg, 'warning');
+      if (focusSel) main.querySelector(focusSel)?.focus();
+    };
+    if (errBox) errBox.style.display = 'none';
+
     const totalsNow = computeOrderTotals();
     if (totalsNow.items.length === 0) {
-      showToast('Selecciona al menos 1 cartón o caja para enviar tu pedido', 'warning');
+      showErr('Selecciona al menos 1 cartón o caja para enviar tu pedido');
       return;
     }
     const clienteNombre = orderState.nombre.trim();
     const clienteTelefono = orderState.telefono.trim();
-    if (!clienteNombre || !clienteTelefono) {
-      showToast('Ingresa tu nombre y número de WhatsApp', 'warning');
+    const telDigits = clienteTelefono.replace(/\D/g, '');
+    if (clienteNombre.length < 2) {
+      showErr('Ingresa tu nombre o el nombre de tu negocio (mínimo 2 letras)', '#pub-nombre');
+      return;
+    }
+    if (telDigits.length < 7) {
+      showErr('Ingresa un número de WhatsApp o teléfono válido (mínimo 7 dígitos)', '#pub-tel');
       return;
     }
 

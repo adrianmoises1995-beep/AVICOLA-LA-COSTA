@@ -203,6 +203,7 @@ html, body {
 
 .section-head, .card-head {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: flex-start;
   gap: 10px;
@@ -465,6 +466,9 @@ input:focus, select:focus {
   border: none;
   text-align: center;
   min-height: 44px;
+  width: 0;
+  min-width: 0;
+  flex: 1;
   padding: 4px 2px;
   font-weight: 800;
   border-radius: 0;
@@ -816,9 +820,34 @@ input:focus, select:focus {
   box-shadow: 0 2px 8px rgba(28, 25, 23, 0.04);
 }
 
-.client-card {
+.client-card, .order-card {
+  display: flex;
   flex-direction: column;
   align-items: stretch;
+  gap: 10px;
+  padding: 12px 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: #FFFEFC;
+  width: 100%;
+  min-width: 0;
+}
+
+.order-card {
+  border-left: 4px solid var(--amber);
+  background: #FFFDF7;
+}
+
+.order-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.order-actions .btn-primary,
+.order-actions .btn-pay {
+  flex: 1 1 135px;
 }
 
 .client-top {
@@ -838,9 +867,21 @@ input:focus, select:focus {
 
 .list-item-main { min-width: 0; flex: 1; }
 .list-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 0.94rem; }
-.list-sub { font-size: 0.82rem; color: var(--text-muted); margin-top: 2px; }
-.list-note { font-size: 0.78rem; color: var(--text-muted); margin-top: 3px; }
-.list-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.list-sub { font-size: 0.82rem; color: var(--text-muted); margin-top: 2px; word-break: break-word; }
+.list-note { font-size: 0.78rem; color: var(--text-muted); margin-top: 3px; word-break: break-word; }
+.list-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex-shrink: 0; max-width: 100%; }
+
+@media (max-width: 540px) {
+  .list-item {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .list-actions {
+    width: 100%;
+    justify-content: flex-end;
+    flex-shrink: 1;
+  }
+}
 
 .filter-bar { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
 

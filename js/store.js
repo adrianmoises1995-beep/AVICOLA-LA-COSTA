@@ -13,6 +13,23 @@ const MAX_AUDIT_LOGS = 200;
 const DEVICE_ACTOR_KEY = 'avicola_costa_actor_v1';
 const ROLE_STORAGE_KEY = 'avicola_leo_role_v1';
 
+export function normalizeClientName(name) {
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function normalizePhoneKey(phone) {
+  let d = String(phone || '').replace(/\D/g, '');
+  if (!d) return '';
+  if (d.startsWith('0') && d.length === 11) d = `58${d.slice(1)}`;
+  if (d.length === 10 && d.startsWith('4')) d = `58${d}`;
+  return d;
+}
+
 export function getSavedDeviceName() {
   try {
     return (localStorage.getItem(DEVICE_ACTOR_KEY) || '').trim();
@@ -963,11 +980,55 @@ class DataStore {
     }
   }
 
+  findExistingClient({ nombre = '', telefono = '', excludeId = null } = {}) {
+    const nameKey = normalizeClientName(nombre);
+    const phoneKey = normalizePhoneKey(telefono);
+    for (const c of this.state.clients || []) {
+      if (excludeId && c.id === excludeId) continue;
+      if (phoneKey && normalizePhoneKey(c.telefono) === phoneKey) {
+        return { client: c, matchedBy: 'telefono' };
+      }
+      if (nameKey && normalizeClientName(c.nombre) === nameKey) {
+        return { client: c, matchedBy: 'nombre' };
+      }
+    }
+    return null;
+  }
+
   async addOrUpdateClient(client) {
     const isEdit = Boolean(client?.id && this.state.clients.some((c) => c.id === client.id));
+    const allowMerge = Boolean(client?._allowMergeExisting);
+    const cleanPayload = { ...client };
+    delete cleanPayload._allowMergeExisting;
+
+    const dup = this.findExistingClient({
+      nombre: cleanPayload.nombre,
+      telefono: cleanPayload.telefono,
+      excludeId: isEdit ? cleanPayload.id : null
+    });
+
+    if (dup) {
+      if (!isEdit && allowMerge) {
+        const existing = dup.client;
+        const needsPhone = !String(existing.telefono || '').trim() && String(cleanPayload.telefono || '').trim();
+        const needsNotes = !String(existing.notas || '').trim() && String(cleanPayload.notas || '').trim();
+        if (needsPhone || needsNotes) {
+          return this.saveDoc('clients', {
+            ...existing,
+            telefono: needsPhone ? cleanPayload.telefono.trim() : existing.telefono,
+            notas: needsNotes ? cleanPayload.notas.trim() : existing.notas
+          });
+        }
+        return existing;
+      }
+      throw new Error(
+        `El cliente "${dup.client.nombre}" ya existe (${dup.matchedBy === 'telefono' ? 'mismo teléfono' : 'mismo nombre'}).`
+      );
+    }
+
     const saved = await this.saveDoc('clients', {
-      ...client,
-      createdAt: client.createdAt || new Date().toISOString()
+      ...cleanPayload,
+      createdAt: cleanPayload.createdAt || new Date().toISOString()
     });
     await this.recordAudit(
       isEdit ? 'editar' : 'crear',
