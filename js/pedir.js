@@ -16,12 +16,12 @@ function renderPagoMovilBox(cat) {
   return `
     <div class="sync-info-box mt-sm" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
       <div>
-        <strong>💳 Datos para Pago Móvil</strong>
+        <strong>💳 Pago Móvil disponible (solo referencia)</strong>
         ${pm.banco ? `<div class="small">Banco: <strong>${escapeHtml(pm.banco)}</strong></div>` : ''}
         ${pm.cedula ? `<div class="small">Cédula: <strong>${escapeHtml(pm.cedula)}</strong></div>` : ''}
         ${pm.telefono ? `<div class="small">Teléfono: <strong>${escapeHtml(pm.telefono)}</strong></div>` : ''}
       </div>
-      <button type="button" class="btn btn-secondary btn-sm" data-copy-pub-pm>📋 Copiar Pago Móvil</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-copy-pub-pm>📋 Copiar Datos</button>
     </div>
   `;
 }
@@ -267,8 +267,8 @@ function renderCatalog() {
     <section class="card form-card">
       <div class="card-head">
         <div>
-          <h2>📝 Tus Datos para el Pedido</h2>
-          <p class="muted">Llega directo a la aplicación de la granja</p>
+          <h2>📝 Tus Datos para Enviar el Pedido</h2>
+          <p class="muted">Obligatorio llenar tu nombre y teléfono para que la granja reciba tu solicitud</p>
         </div>
       </div>
 

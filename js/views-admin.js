@@ -99,11 +99,19 @@ function buildCatalogWhatsAppMessage(state, client = null) {
 
   return [
     `🥚 *${settings?.nombreGranja || 'Granja Avícola La Costa'}*`,
-    `${saludo} te comparto nuestra disponibilidad de huevos frescos hoy:`,
+    `${saludo} te comparto nuestra oferta de huevos frescos disponibles hoy (precios en USD):`,
     ...lines,
-    ...formatPagoMovilLines(settings),
+    ...(getActivePagoMovil(settings)
+      ? [
+          ``,
+          `💳 *Pago Móvil disponible (para tu referencia):*`,
+          ...(getActivePagoMovil(settings).banco ? [`• Banco: ${getActivePagoMovil(settings).banco}`] : []),
+          ...(getActivePagoMovil(settings).cedula ? [`• Cédula: ${getActivePagoMovil(settings).cedula}`] : []),
+          ...(getActivePagoMovil(settings).telefono ? [`• Teléfono: ${getActivePagoMovil(settings).telefono}`] : [])
+        ]
+      : []),
     ``,
-    `📲 *Haz tu pedido directo desde este enlace y nos llega al instante:*`,
+    `📲 *Para hacer tu pedido, entra al enlace, coloca tu nombre y WhatsApp y selecciona lo que deseas:*`,
     orderLink
   ].join('\n');
 }
@@ -603,68 +611,33 @@ export function renderVentasView(container, state, uiState) {
 
   const openSendCatalogModal = (preClient = null) => {
     const snap = store.getSnapshot();
-    const initNombre = preClient?.nombre && preClient.nombre !== 'Cliente General' ? preClient.nombre : '';
-    const initTel = preClient?.telefono || '';
-    const initialMsg = buildCatalogWhatsAppMessage(snap, initNombre ? { nombre: initNombre, telefono: initTel } : null);
-    openModal('Enviar Catálogo e Inventario por WhatsApp', `
+    const targetClient = preClient && preClient.nombre && preClient.nombre !== 'Cliente General' ? preClient : null;
+    const msg = buildCatalogWhatsAppMessage(snap, targetClient);
+    const catalogUrl = buildCatalogOrderUrl(targetClient);
+    openModal('Enviar Catálogo / Oferta por WhatsApp', `
       <div class="list-stack">
-        <p class="muted small">El enlace del catálogo exige al cliente colocar su <strong>nombre y teléfono obligatorio</strong> antes de enviar su pedido a la app.</p>
+        <p class="muted small">Comparte tu oferta de hoy con cualquier cliente o grupo. Al abrir el enlace, <strong>el cliente deberá llenar obligatoriamente su nombre y WhatsApp</strong> para que te llegue su pedido.</p>
+        <label class="field">
+          <span>Enlace directo del catálogo</span>
+          <input type="text" readonly value="${escapeHtml(catalogUrl)}" id="cat-url-input" />
+        </label>
+        <textarea id="cat-msg-preview" rows="10" readonly style="width:100%;font-family:inherit;font-size:0.86rem;padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--surface-alt, #f8fafc);color:var(--text);">${escapeHtml(msg)}</textarea>
         <div class="form-row-2">
-          <label class="field">
-            <span>Nombre del cliente *</span>
-            <input type="text" id="cat-cli-nombre" value="${escapeHtml(initNombre)}" placeholder="Ej: Tienda Don Carlos" />
-          </label>
-          <label class="field">
-            <span>WhatsApp del cliente *</span>
-            <input type="tel" id="cat-cli-tel" value="${escapeHtml(initTel)}" placeholder="Ej: 04141234567" />
-          </label>
-        </div>
-        <textarea id="cat-msg-preview" rows="9" readonly style="width:100%;font-family:inherit;font-size:0.86rem;padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--surface-alt, #f8fafc);color:var(--text);">${escapeHtml(initialMsg)}</textarea>
-        <div class="form-row-2">
-          <button type="button" class="btn btn-secondary btn-block" id="btn-copy-cat-msg">📋 Copiar Mensaje</button>
-          <button type="button" class="btn btn-primary btn-block" id="btn-open-cat-wa">📲 Enviar WhatsApp</button>
+          <button type="button" class="btn btn-secondary btn-block" id="btn-copy-cat-msg">📋 Copiar Catálogo</button>
+          <button type="button" class="btn btn-primary btn-block" id="btn-open-cat-wa">📲 Enviar por WhatsApp</button>
         </div>
       </div>
     `, (sheet) => {
-      const nomEl = sheet.querySelector('#cat-cli-nombre');
-      const telEl = sheet.querySelector('#cat-cli-tel');
-      const msgEl = sheet.querySelector('#cat-msg-preview');
-      const buildCurrentMsg = () => {
-        const nom = (nomEl?.value || '').trim();
-        const tel = (telEl?.value || '').trim();
-        return buildCatalogWhatsAppMessage(store.getSnapshot(), nom || tel ? { nombre: nom, telefono: tel } : null);
-      };
-      const refreshMsg = () => {
-        if (msgEl) msgEl.value = buildCurrentMsg();
-      };
-      nomEl?.addEventListener('input', refreshMsg);
-      telEl?.addEventListener('input', refreshMsg);
-
       sheet.querySelector('#btn-copy-cat-msg')?.addEventListener('click', async () => {
-        const text = buildCurrentMsg();
         try {
-          await navigator.clipboard.writeText(text);
+          await navigator.clipboard.writeText(msg);
           showToast('Catálogo y enlace copiados');
         } catch {
           showToast('Copia el texto manualmente', 'warning');
         }
       });
-      sheet.querySelector('#btn-open-cat-wa')?.addEventListener('click', async () => {
-        const nom = (nomEl?.value || '').trim();
-        const tel = (telEl?.value || '').trim();
-        if (nom.length < 2 || tel.replace(/\D/g, '').length < 7) {
-          showToast('Ingresa el nombre y WhatsApp del cliente para enviárselo (o usa "Copiar Mensaje" para difusión).', 'warning');
-          if (nom.length < 2) nomEl?.focus();
-          else telEl?.focus();
-          return;
-        }
-        await store.addOrUpdateClient({
-          nombre: nom,
-          telefono: tel,
-          notas: 'Catálogo enviado por WhatsApp',
-          _allowMergeExisting: true
-        });
-        openWhatsAppMessage(tel, buildCurrentMsg());
+      sheet.querySelector('#btn-open-cat-wa')?.addEventListener('click', () => {
+        openWhatsAppMessage(targetClient?.telefono || '', msg);
       });
     });
   };
@@ -679,13 +652,8 @@ export function renderVentasView(container, state, uiState) {
     btn.addEventListener('click', () => {
       const client = clientesConSaldo.find((c) => c.id === btn.dataset.waCatalogClient);
       if (!client) return;
-      if (!normalizeWhatsAppPhone(client.telefono)) {
-        showToast(`Agrega el WhatsApp de ${client.nombre} para enviarle el catálogo.`, 'warning');
-        openSendCatalogModal(client);
-        return;
-      }
       const msg = buildCatalogWhatsAppMessage(store.getSnapshot(), client);
-      openWhatsAppMessage(client.telefono, msg);
+      openWhatsAppMessage(client.telefono || '', msg);
     });
   });
 
