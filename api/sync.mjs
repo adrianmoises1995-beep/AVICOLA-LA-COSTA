@@ -1,6 +1,6 @@
 import { get, put } from '@vercel/blob';
 
-const COLLECTIONS = ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'auditLogs'];
+const COLLECTIONS = ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'losses', 'auditLogs'];
 const MAX_AUDIT_LOGS = 200;
 const TOMBSTONE_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 

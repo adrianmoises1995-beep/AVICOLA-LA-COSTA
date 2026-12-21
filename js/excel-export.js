@@ -20,7 +20,7 @@ export function exportToExcel(state) {
   }
 
   const XLSX = window.XLSX;
-  const { settings, productions = [], sales = [], clients = [], expenses = [], mortalities = [] } = state;
+  const { settings, productions = [], sales = [], clients = [], expenses = [], mortalities = [], losses = [] } = state;
   const inv = calculateInventory(state);
   const supplyInv = calculateSupplyInventory(state);
   const dailyProd = getDailyProductionSummaries(productions, settings, mortalities);
@@ -39,7 +39,7 @@ export function exportToExcel(state) {
     ['Fecha de reporte', getTodayISO(), 'Total Aves', totalAves, '1 Cartón =', `${eq.huevosPorCarton} huevos`, '1 Caja =', `${eq.cartonesPorCaja} cartones`, 'Tasa BCV', bcvRate],
     [],
     ['INVENTARIO DISPONIBLE EN STOCK (AUTOMÁTICO)'],
-    ['Tipo Huevo', 'Stock Inicial (Cart.)', 'Total Producido (Cart.)', 'Total Vendido (Cart.)', 'Disponible (Cartones)', 'Disponible (Cajas + Cart.)', 'Disponible (Huevos)', 'Precio Cartón (USD)', 'Valor Estimado (USD)', 'Valor Estimado (Bs. BCV)']
+    ['Tipo Huevo', 'Stock Inicial (Cart.)', 'Total Producido (Cart.)', 'Total Vendido (Cart.)', 'Merma / Casa (Cart.)', 'Disponible (Cartones)', 'Disponible (Cajas + Cart.)', 'Disponible (Huevos)', 'Precio Cartón (USD)', 'Valor Estimado (USD)', 'Valor Estimado (Bs. BCV)']
   ];
 
   for (const t of EGG_TYPES) {
@@ -49,6 +49,7 @@ export function exportToExcel(state) {
       item.inicialCartones,
       item.producidoCartones,
       item.vendidoCartones,
+      item.mermaCartones || 0,
       item.disponibleCartones,
       item.textoCajasCartones,
       item.disponibleHuevos,
@@ -62,6 +63,7 @@ export function exportToExcel(state) {
     '',
     inv.totalProducidoCartones,
     inv.totalVendidoCartones,
+    inv.totalMermaCartones || 0,
     inv.totalDisponibleCartones,
     '',
     inv.totalDisponibleHuevos,
@@ -91,6 +93,15 @@ export function exportToExcel(state) {
     Number(supplyInv.alimento.costoPromedio.toFixed(2)),
     supplyInv.alimento.disponible < 0 ? `FALTAN ${supplyInv.alimento.faltante}` : 'OK'
   ]);
+
+  if (losses.length > 0) {
+    sheet1Rows.push([]);
+    sheet1Rows.push(['MERMAS, ROTOS Y AUTOCONSUMO']);
+    sheet1Rows.push(['Fecha', 'Tipo Huevo', 'Motivo', 'Cartones', 'Huevos', 'Notas']);
+    for (const l of losses) {
+      sheet1Rows.push([l.fecha, l.tipoHuevo, l.motivo || 'Rotos', l.totalCartones || 0, l.totalHuevos || 0, l.notas || '']);
+    }
+  }
 
   sheet1Rows.push([]);
   sheet1Rows.push(['REGISTROS DE PRODUCCIÓN (DIARIA / SEMANAL)']);
@@ -337,6 +348,7 @@ export function exportJsonBackup(state) {
     expenses: state.expenses,
     mortalities: state.mortalities || [],
     feedConsumptions: state.feedConsumptions || [],
+    losses: state.losses || [],
     auditLogs: state.auditLogs || []
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });

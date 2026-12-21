@@ -105,7 +105,9 @@ export const DEFAULT_SETTINGS = {
   },
   stockInicialInsumos: {
     sacosAlimento: 0,
-    separadores: 0
+    separadores: 0,
+    consumoAlimentoAuto: false,
+    consumoAlimentoAutoDesde: null
   },
   referenciaSemanal: {
     sacosAlimentoSemana: 3.5,
@@ -196,6 +198,7 @@ class DataStore {
       expenses: [],
       mortalities: [],
       feedConsumptions: [],
+      losses: [],
       auditLogs: []
     };
     this.syncStatus = {
@@ -221,6 +224,7 @@ class DataStore {
         expenses: {},
         mortalities: {},
         feedConsumptions: {},
+        losses: {},
         auditLogs: {}
       }
     };
@@ -236,6 +240,7 @@ class DataStore {
       expenses: false,
       mortalities: false,
       feedConsumptions: false,
+      losses: false,
       auditLogs: false
     };
     this.unsubscribers = [];
@@ -294,6 +299,7 @@ class DataStore {
         this.state.expenses = Array.isArray(parsed.expenses) ? parsed.expenses : [];
         this.state.mortalities = Array.isArray(parsed.mortalities) ? parsed.mortalities : [];
         this.state.feedConsumptions = Array.isArray(parsed.feedConsumptions) ? parsed.feedConsumptions : [];
+        this.state.losses = Array.isArray(parsed.losses) ? parsed.losses : [];
         this.state.auditLogs = Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [];
         if (parsed._cloudMeta && typeof parsed._cloudMeta === 'object') {
           this.cloudMeta = {
@@ -412,7 +418,7 @@ class DataStore {
     this.unsubscribers.push(unsubSettings);
 
     // 2. Collections
-    const cols = ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'auditLogs'];
+    const cols = ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'losses', 'auditLogs'];
     for (const colName of cols) {
       const colRef = collection(db, 'farms', FARM_ID, colName);
       const unsub = onSnapshot(
@@ -561,6 +567,7 @@ class DataStore {
       expenses: Array.isArray(doc.state.expenses) ? doc.state.expenses : [],
       mortalities: Array.isArray(doc.state.mortalities) ? doc.state.mortalities : [],
       feedConsumptions: Array.isArray(doc.state.feedConsumptions) ? doc.state.feedConsumptions : [],
+      losses: Array.isArray(doc.state.losses) ? doc.state.losses : [],
       auditLogs: Array.isArray(doc.state.auditLogs) ? doc.state.auditLogs : []
     };
     this.cloudMeta.settingsUpdatedAt = doc.settingsUpdatedAt || this.cloudMeta.settingsUpdatedAt;
@@ -979,10 +986,11 @@ class DataStore {
       createdAt: expense.createdAt || new Date().toISOString()
     });
     const monto = Number(saved.total || 0).toFixed(2);
+    const covLabel = saved.categoria === 'Mano de obra' && saved.diasCobertura ? ` (${saved.diasCobertura}d)` : '';
     await this.recordAudit(
       'crear',
       'Insumo / Gasto',
-      `${saved.categoria}: ${saved.descripcion || saved.categoria} ($${monto})`
+      `${saved.categoria}${covLabel}: ${saved.descripcion || saved.categoria} ($${monto})`
     );
     return saved;
   }
@@ -999,10 +1007,11 @@ class DataStore {
     const newQty = Number(saved.cantidad) || 0;
     const oldTot = Number(prev.total || 0).toFixed(2);
     const newTot = Number(saved.total || 0).toFixed(2);
+    const covLabel = saved.categoria === 'Mano de obra' && saved.diasCobertura ? ` · ${saved.diasCobertura}d` : '';
     await this.recordAudit(
       'editar',
       'Insumo / Gasto',
-      `Modificó ${saved.categoria} (${saved.fecha}): ${oldQty}→${newQty} u. · $${oldTot}→$${newTot}`
+      `Modificó ${saved.categoria} (${saved.fecha}${covLabel}): ${oldQty}→${newQty} u. · $${oldTot}→$${newTot}`
     );
     return saved;
   }
@@ -1070,13 +1079,39 @@ class DataStore {
     }
   }
 
+  async addLoss(entry) {
+    const saved = await this.saveDoc('losses', {
+      ...entry,
+      createdAt: entry.createdAt || new Date().toISOString()
+    });
+    await this.recordAudit(
+      'crear',
+      'Merma / Autoconsumo',
+      `Merma (${saved.motivo || 'Rotos'}): -${saved.totalCartones} cart. Tipo ${saved.tipoHuevo} (${saved.fecha})`
+    );
+    return saved;
+  }
+
+  async deleteLoss(id) {
+    const prev = this.state.losses.find((x) => x.id === id);
+    await this.deleteDocItem('losses', id);
+    if (prev) {
+      await this.recordAudit(
+        'eliminar',
+        'Merma / Autoconsumo',
+        `Anuló merma Tipo ${prev.tipoHuevo}: ${prev.totalCartones} cart. (${prev.fecha})`
+      );
+    }
+  }
+
   hasLocalOnlyData() {
     return (
       this.state.productions.length > 0 ||
       this.state.sales.length > 0 ||
       this.state.clients.length > 0 ||
       this.state.expenses.length > 0 ||
-      this.state.mortalities.length > 0
+      this.state.mortalities.length > 0 ||
+      this.state.losses.length > 0
     );
   }
 
@@ -1092,7 +1127,7 @@ class DataStore {
       batch.set(settingsRef, mergeSettings(data.settings), { merge: true });
     }
 
-    for (const colName of ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'auditLogs']) {
+    for (const colName of ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'losses', 'auditLogs']) {
       const list = Array.isArray(data[colName]) ? data[colName] : [];
       for (const item of list) {
         const id = item.id || generateId(colName.slice(0, 4));
@@ -1113,6 +1148,7 @@ class DataStore {
       expenses: Array.isArray(backupData.expenses) ? backupData.expenses : [],
       mortalities: Array.isArray(backupData.mortalities) ? backupData.mortalities : [],
       feedConsumptions: Array.isArray(backupData.feedConsumptions) ? backupData.feedConsumptions : [],
+      losses: Array.isArray(backupData.losses) ? backupData.losses : [],
       auditLogs: Array.isArray(backupData.auditLogs) ? backupData.auditLogs : []
     };
 

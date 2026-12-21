@@ -1,10 +1,13 @@
 import { store, EGG_TYPES } from './store.js';
 import {
   calculateInventory,
+  calculateSupplyInventory,
+  calculateWeeklyTraceability,
   calculateClientBalances,
   calculateCashFlow,
   calculateBreakEven,
   getEquivalencias,
+  getTotalAves,
   formatCajasYCartones,
   formatShortDateES,
   shiftPeriodAnchor,
@@ -19,6 +22,95 @@ import {
   openModal,
   closeModal
 } from './ui-helpers.js';
+
+function normalizeWhatsAppPhone(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0') && digits.length === 11) {
+    return `58${digits.slice(1)}`;
+  }
+  return digits;
+}
+
+function openWhatsAppMessage(phone, text) {
+  const num = normalizeWhatsAppPhone(phone);
+  const encoded = encodeURIComponent(text || '');
+  const url = num ? `https://wa.me/${num}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+  window.open(url, '_blank', 'noopener');
+}
+
+function buildSaleWhatsAppMessage(sale, settings) {
+  const nombre = sale.clienteNombre || 'Cliente';
+  const tasa = Number(sale.tasaBCV) || Number(settings?.tasaBCV) || 0;
+  const bsTxt = tasa > 0 ? ` (${formatBs(sale.totalVenta, tasa)})` : '';
+  const statusLine = sale.estado === 'Pagado'
+    ? `Estado: Pagado ✅${sale.fechaCobro ? ` el ${formatShortDateES(sale.fechaCobro)}` : ''}`
+    : `Estado: Pendiente por pagar ⏳`;
+  return [
+    `🥚 *${settings?.nombreGranja || 'Granja Avícola La Costa'}*`,
+    `Hola ${nombre}, te comparto el detalle de tu pedido:`,
+    `• Fecha: ${formatShortDateES(sale.fecha)}`,
+    `• Producto: ${sale.cantidad} ${sale.unidad}(s) Huevo Tipo ${sale.tipoHuevo} (${formatNumber(sale.totalCartones, 1)} cart.)`,
+    `• Total: ${formatMoney(sale.totalVenta, settings)}${bsTxt}`,
+    `• ${statusLine}`,
+    `¡Gracias por tu compra!`
+  ].join('\n');
+}
+
+function buildDebtorWhatsAppMessage(debtor, settings) {
+  const tasa = Number(settings?.tasaBCV) || 0;
+  const bsTxt = tasa > 0 ? ` (${formatBs(debtor.saldoPendiente, tasa)})` : '';
+  const pendingLines = (debtor.ventas || [])
+    .filter((v) => v.estado !== 'Pagado')
+    .slice(0, 6)
+    .map((v) => `  - ${formatShortDateES(v.fecha)}: ${v.cantidad} ${v.unidad}(s) Tipo ${v.tipoHuevo} (${formatMoney(v.totalVenta, settings)})`);
+  return [
+    `🥚 *${settings?.nombreGranja || 'Granja Avícola La Costa'}*`,
+    `Hola ${debtor.nombre}, te enviamos tu estado de cuenta:`,
+    ...pendingLines,
+    `*Saldo total pendiente: ${formatMoney(debtor.saldoPendiente, settings)}*${bsTxt}`,
+    `Quedamos atentos. ¡Muchas gracias!`
+  ].join('\n');
+}
+
+function buildWeeklyExecutiveReport(state) {
+  const { settings, mortalities = [] } = state;
+  const todayISO = getTodayISO();
+  const inv = calculateInventory(state);
+  const supplyInv = calculateSupplyInventory(state);
+  const weekly = calculateWeeklyTraceability(state);
+  const cfWeek = calculateCashFlow(state, 'semana', todayISO);
+  const be = calculateBreakEven(state);
+  const totalAves = getTotalAves(settings, mortalities);
+  const currentWeek = weekly.find((w) => todayISO >= w.start && todayISO <= w.end) || weekly[0];
+  const desgloseStock = EGG_TYPES.map((t) => `${t}: ${formatNumber(inv.byType[t].disponibleCartones, 1)}c`).join(' | ');
+  return [
+    `📊 *RESUMEN EJECUTIVO SEMANAL*`,
+    `🏡 ${settings?.nombreGranja || 'Granja Avícola La Costa'}`,
+    `🗓️ Semana: ${cfWeek.period.label}`,
+    ``,
+    `🐔 *Aves y Producción*`,
+    `• Aves activas: ${totalAves}`,
+    currentWeek
+      ? `• Producido semana: ${currentWeek.produccionTexto} (${currentWeek.posturaPromedio.toFixed(1)}% postura)`
+      : `• Producido semana: Sin registros esta semana`,
+    `• Stock huevos actual: ${formatNumber(inv.totalDisponibleCartones, 1)} cart. (${desgloseStock})`,
+    ``,
+    `🌾 *Insumos y Cobertura*`,
+    `• Alimento disp.: ${formatNumber(supplyInv.alimento.disponible, 1)} sacos${supplyInv.alimento.diasRestantes !== null ? ` (~${formatNumber(supplyInv.alimento.diasRestantes, 1)} días)` : ''}`,
+    `• Separadores disp.: ${formatNumber(supplyInv.separadores.disponible, 1)} u.${supplyInv.separadores.diasRestantes !== null ? ` (~${formatNumber(supplyInv.separadores.diasRestantes, 1)} días)` : ''}`,
+    ``,
+    `💵 *Finanzas de la Semana*`,
+    `• Cobrado: ${formatMoney(cfWeek.totalCobrado, settings)}`,
+    `• Invertido: ${formatMoney(cfWeek.totalInvertido, settings)}`,
+    `• Utilidad Neta: ${formatMoney(cfWeek.utilidadNetaReal, settings)}`,
+    `• Cuentas por Cobrar (Global): ${formatMoney(cfWeek.totalPorCobrarGlobal, settings)}`,
+    ``,
+    `⚖️ *Costos y Equilibrio*`,
+    `• Costo real contable: ${formatMoney(be.costoTotalContablePorCarton, settings)}/cartón`,
+    `• Punto de equilibrio: ${formatNumber(be.peCartonesDia, 1)} cart./día (Prom. real: ${formatNumber(be.promedioRealCartonesDia, 1)} cart./día)`
+  ].join('\n');
+}
 
 export function renderVentasView(container, state, uiState) {
   const { settings, sales, clients } = state;
@@ -258,6 +350,7 @@ export function renderVentasView(container, state, uiState) {
                       💰 Pagar
                     </button>
                   ` : ''}
+                  <button type="button" class="btn btn-secondary btn-sm" data-wa-sale="${escapeHtml(s.id)}" title="Enviar nota / cobro por WhatsApp">📲 WA</button>
                   <button type="button" class="btn btn-ghost-danger btn-sm" data-del-sale="${escapeHtml(s.id)}" title="Eliminar venta">🗑️</button>
                 </div>
               </div>
@@ -299,8 +392,12 @@ export function renderVentasView(container, state, uiState) {
                 <div class="client-actions">
                   ${c.telefono ? `
                     <a class="btn btn-secondary btn-sm" href="tel:${escapeHtml(c.telefono)}">📞 Llamar</a>
-                    <a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="https://wa.me/${escapeHtml(c.telefono.replace(/\D/g, ''))}">💬 WhatsApp</a>
                   ` : ''}
+                  ${c.saldoPendiente > 0 ? `
+                    <button type="button" class="btn btn-secondary btn-sm" data-wa-debtor="${escapeHtml(c.id)}">📲 Cobrar WA</button>
+                  ` : (c.telefono ? `
+                    <a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="https://wa.me/${escapeHtml(normalizeWhatsAppPhone(c.telefono))}">💬 WhatsApp</a>
+                  ` : '')}
                   <button type="button" class="btn btn-secondary btn-sm" data-client-history="${escapeHtml(c.id)}">📋 Ver Historial</button>
                   ${!c.isAdHoc ? `<button type="button" class="btn btn-ghost-danger btn-sm" data-del-client="${escapeHtml(c.id)}">🗑️</button>` : ''}
                 </div>
@@ -533,6 +630,25 @@ export function renderVentasView(container, state, uiState) {
     });
   });
 
+  container.querySelectorAll('[data-wa-sale]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const snap = store.getSnapshot();
+      const s = snap.sales.find((x) => x.id === btn.dataset.waSale);
+      if (!s) return;
+      const matchedClient = clientesConSaldo.find((c) => c.id === s.clienteId || c.nombre === s.clienteNombre);
+      const msg = buildSaleWhatsAppMessage(s, snap.settings);
+      openWhatsAppMessage(matchedClient?.telefono || '', msg);
+    });
+  });
+
+  container.querySelectorAll('[data-wa-debtor]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const debtor = clientesConSaldo.find((c) => c.id === btn.dataset.waDebtor);
+      if (!debtor) return;
+      openWhatsAppMessage(debtor.telefono || '', buildDebtorWhatsAppMessage(debtor, store.getSnapshot().settings));
+    });
+  });
+
   container.querySelectorAll('[data-del-sale]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (confirm('¿Eliminar esta venta? Los huevos volverán al stock disponible.')) {
@@ -620,6 +736,7 @@ export function renderFinanzasView(container, state, uiState) {
           <h2>💼 Flujo de Caja y Rentabilidad Real</h2>
           <p class="muted">${escapeHtml(cf.period.label)}</p>
         </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-weekly-exec-report">📋 Resumen Semanal</button>
       </div>
 
       <div class="segmented-pills four-cols">
@@ -702,7 +819,10 @@ export function renderFinanzasView(container, state, uiState) {
                 </div>
                 <div class="list-sub">${d.pendientesCount} factura(s) pendiente(s)${d.telefono ? ` · 📱 ${escapeHtml(d.telefono)}` : ''}</div>
               </div>
-              <button type="button" class="btn btn-pay btn-sm" data-pay-debtor="${escapeHtml(d.id)}">💰 Cobrar 1ra</button>
+              <div class="inline-mini-actions">
+                <button type="button" class="btn btn-secondary btn-sm" data-wa-fin-debtor="${escapeHtml(d.id)}" title="Enviar estado de cuenta por WhatsApp">📲 WA</button>
+                <button type="button" class="btn btn-pay btn-sm" data-pay-debtor="${escapeHtml(d.id)}">💰 Cobrar 1ra</button>
+              </div>
             </div>
           `).join('')}
         </div>
@@ -798,7 +918,7 @@ export function renderFinanzasView(container, state, uiState) {
           <strong>${formatMoney(be.costoSeparadorPorCarton, settings)}</strong>
         </div>
         <div class="cost-pill">
-          <span>Mano de obra/día ${be.usaManoObraReal ? `(real 30d: ${formatMoney(be.manoObra30d, settings)})` : '(tarifa fija)'}</span>
+          <span>Mano de obra/día ${be.usaManoObraReal ? `(real: ${formatMoney(be.manoObra30d, settings)} en ${be.manoObraDiasCubiertos}d)` : '(tarifa fija)'}</span>
           <strong>${formatMoney(be.manoObraDiaria, settings)}</strong>
         </div>
         <div class="cost-pill"><span>Deprec. + Amort./día</span><strong>${formatMoney(be.depreciacionDiaria + be.amortizacionLoteDiaria, settings)}</strong></div>
@@ -819,6 +939,17 @@ export function renderFinanzasView(container, state, uiState) {
           <strong class="text-green">${formatMoney(be.precioSugeridoMargen20, settings)} – ${formatMoney(be.precioSugeridoMargen30, settings)}</strong>
           <small class="muted">Caja: ${formatMoney(be.precioSugeridoMargen20Caja, settings)} – ${formatMoney(be.precioSugeridoMargen30Caja, settings)}</small>
         </div>
+      </div>
+
+      <div class="cost-breakdown-grid mt-sm">
+        ${be.margenesPorTipo.map((m) => `
+          <div class="cost-pill">
+            <span>Margen Tipo ${m.tipo} (${formatMoney(m.precioCarton, settings)})</span>
+            <strong class="${m.estado === 'perdida' ? 'text-red' : m.estado === 'bajo' ? 'text-amber' : 'text-green'}">
+              ${m.diferencia >= 0 ? '+' : ''}${formatMoney(m.diferencia, settings)} (${formatNumber(m.margenPct, 0)}%)
+            </strong>
+          </div>
+        `).join('')}
       </div>
 
       <hr class="divider" />
@@ -937,6 +1068,43 @@ export function renderFinanzasView(container, state, uiState) {
         await store.markSalePaid(firstPending.id, getTodayISO());
         showToast(`Cobro registrado de ${debtor.nombre} (${formatMoney(firstPending.totalVenta, settings)})`);
       }
+    });
+  });
+
+  container.querySelectorAll('[data-wa-fin-debtor]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const debtor = cf.deudores.find((d) => d.id === btn.dataset.waFinDebtor);
+      if (!debtor) return;
+      openWhatsAppMessage(debtor.telefono || '', buildDebtorWhatsAppMessage(debtor, store.getSnapshot().settings));
+    });
+  });
+
+  container.querySelector('#btn-weekly-exec-report')?.addEventListener('click', () => {
+    const reportText = buildWeeklyExecutiveReport(store.getSnapshot());
+    openModal('Resumen Ejecutivo Semanal', `
+      <div class="list-stack">
+        <p class="muted small">Listo para copiar o enviar por WhatsApp:</p>
+        <textarea id="weekly-report-text" rows="15" readonly style="width:100%;font-family:inherit;font-size:0.9rem;padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--surface-alt, #f8fafc);color:var(--text);">${escapeHtml(reportText)}</textarea>
+        <div class="form-row-2">
+          <button type="button" class="btn btn-secondary btn-block" id="btn-copy-weekly-report">📋 Copiar Texto</button>
+          <button type="button" class="btn btn-primary btn-block" id="btn-wa-weekly-report">📲 Enviar WhatsApp</button>
+        </div>
+      </div>
+    `, (sheet) => {
+      sheet.querySelector('#btn-copy-weekly-report')?.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(reportText);
+          showToast('Resumen copiado al portapapeles');
+        } catch {
+          const ta = sheet.querySelector('#weekly-report-text');
+          ta?.select();
+          document.execCommand?.('copy');
+          showToast('Resumen copiado');
+        }
+      });
+      sheet.querySelector('#btn-wa-weekly-report')?.addEventListener('click', () => {
+        openWhatsAppMessage('', reportText);
+      });
     });
   });
 

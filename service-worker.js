@@ -1,4 +1,4 @@
-const CACHE_NAME = 'avicola-la-costa-v1.12.0';
+const CACHE_NAME = 'avicola-la-costa-v1.13.0';
 
 const APP_SHELL = [
   './',

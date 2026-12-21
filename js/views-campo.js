@@ -44,7 +44,7 @@ import {
 import { escapeHtml, formatMoney, formatBs, formatNumber, showToast, openModal, closeModal } from './ui-helpers.js';
 
 export function renderProduccionView(container, state, uiState) {
-  const { settings, productions, mortalities = [] } = state;
+  const { settings, productions, mortalities = [], losses = [] } = state;
   const inv = calculateInventory(state);
   const eq = getEquivalencias(settings);
   const galponesRaw = settings.galpones || [];
@@ -106,6 +106,10 @@ export function renderProduccionView(container, state, uiState) {
     .sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '') || (b.createdAt || '').localeCompare(a.createdAt || ''))
     .slice(0, 15);
 
+  const recentLosses = [...losses]
+    .sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '') || (b.createdAt || '').localeCompare(a.createdAt || ''))
+    .slice(0, 12);
+
   const todaySummary = dailySummaries.find((d) => d.fecha === todayISO);
 
   container.innerHTML = `
@@ -115,7 +119,10 @@ export function renderProduccionView(container, state, uiState) {
           <h2>🥚 Inventario Disponible en Stock</h2>
           <p class="muted">Se suma automáticamente al registrar producción y se descuenta al vender</p>
         </div>
-        <span class="pill-badge">${formatNumber(inv.totalDisponibleCartones, 1)} cart. totales</span>
+        <div class="inline-mini-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-add-loss">🥚 Merma / Casa</button>
+          <span class="pill-badge">${formatNumber(inv.totalDisponibleCartones, 1)} cart. totales</span>
+        </div>
       </div>
 
       <div class="stock-grid">
@@ -132,6 +139,7 @@ export function renderProduccionView(container, state, uiState) {
               <div class="stock-sub">
                 ${formatNumber(item.disponibleCartones, 1)} cart. · <strong>${formatMoney(item.valorEstimado, settings)}</strong>
                 ${settings.tasaBCV ? `<br><small>${formatBs(item.valorEstimado, settings.tasaBCV)}</small>` : ''}
+                ${item.mermaCartones > 0 ? `<br><small class="muted">Merma/Casa: −${formatNumber(item.mermaCartones, 1)} cart.</small>` : ''}
               </div>
             </div>
           `;
@@ -423,6 +431,35 @@ export function renderProduccionView(container, state, uiState) {
         </div>
       `}
     </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h3>🥚 Mermas, Rotos y Autoconsumo</h3>
+          <p class="muted small">Descuenta del stock sin alterar tus precios ni estadísticas de ventas (${formatNumber(inv.totalMermaCartones, 1)} cart. acumulados)</p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-card-add-loss">+ Registrar Merma</button>
+      </div>
+      ${recentLosses.length === 0 ? `
+        <p class="empty-state">Sin mermas o autoconsumo registrados.</p>
+      ` : `
+        <div class="list-stack">
+          ${recentLosses.map((l) => `
+            <div class="list-item">
+              <div class="list-item-main">
+                <div class="list-title">
+                  <span class="badge badge-amber">${escapeHtml(l.motivo || 'Rotos')}</span>
+                  <strong>${formatShortDateES(l.fecha)}</strong>
+                  <span>Tipo ${escapeHtml(l.tipoHuevo)} · −${formatNumber(l.totalCartones, 2)} cart. (${formatNumber(l.totalHuevos, 0)} h.)</span>
+                </div>
+                ${l.notas ? `<div class="list-sub">${escapeHtml(l.notas)}</div>` : ''}
+              </div>
+              <button type="button" class="btn btn-ghost-danger btn-sm" data-del-loss="${escapeHtml(l.id)}" title="Anular merma">🗑️</button>
+            </div>
+          `).join('')}
+        </div>
+      `}
+    </section>
   `;
 
   // Event bindings
@@ -494,6 +531,93 @@ export function renderProduccionView(container, state, uiState) {
       if (confirm('¿Eliminar este registro de mortalidad? Las aves volverán al conteo activo del galpón.')) {
         await store.deleteMortality(btn.dataset.delMort);
         showToast('Registro de mortalidad anulado');
+      }
+    });
+  });
+
+  const openLossModal = () => {
+    openModal('Registrar Merma / Rotos / Autoconsumo', `
+      <form id="modal-loss-form" class="list-stack">
+        <p class="muted small">Se descontará del stock disponible sin afectar las estadísticas ni precios de venta.</p>
+        <div class="form-row-2">
+          <label class="field">
+            <span>Fecha</span>
+            <input type="date" id="loss-fecha" value="${getTodayISO()}" required />
+          </label>
+          <label class="field">
+            <span>Tipo de huevo</span>
+            <select id="loss-tipo">
+              ${EGG_TYPES.map((t) => `<option value="${t}">Tipo ${t} (${formatNumber(inv.byType[t].disponibleCartones, 1)} cart. disp.)</option>`).join('')}
+            </select>
+          </label>
+        </div>
+        <div class="form-row-2">
+          <label class="field">
+            <span>Unidad</span>
+            <select id="loss-unidad">
+              <option value="huevos">Huevos sueltos</option>
+              <option value="carton">Cartones (${eq.huevosPorCarton} u.)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Cantidad</span>
+            <input type="number" id="loss-qty" min="0.1" step="any" inputmode="decimal" value="1" required />
+          </label>
+        </div>
+        <label class="field">
+          <span>Motivo</span>
+          <select id="loss-motivo">
+            <option value="Rotos">🥚 Huevos rotos / cascados</option>
+            <option value="Autoconsumo">🏠 Autoconsumo / Casa</option>
+            <option value="Descarte">⚠️ Descarte / Vencidos</option>
+            <option value="Regalo">🎁 Obsequio</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Nota (opcional)</span>
+          <input type="text" id="loss-notas" placeholder="Ej: Se cayeron 4 huevos al recoger" />
+        </label>
+        <button type="submit" class="btn btn-primary btn-block">💾 Descontar del Stock</button>
+      </form>
+    `, (sheet) => {
+      sheet.querySelector('#modal-loss-form')?.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const fecha = sheet.querySelector('#loss-fecha').value || getTodayISO();
+        const tipoHuevo = sheet.querySelector('#loss-tipo').value;
+        const unidad = sheet.querySelector('#loss-unidad').value;
+        const qty = Math.max(0, Number(sheet.querySelector('#loss-qty').value) || 0);
+        if (qty <= 0) {
+          showToast('La cantidad debe ser mayor a 0', 'error');
+          return;
+        }
+        const totalCartones = unidad === 'carton'
+          ? Math.round(qty * 100) / 100
+          : Math.round((qty / eq.huevosPorCarton) * 100) / 100;
+        const totalHuevos = unidad === 'carton'
+          ? Math.round(qty * eq.huevosPorCarton)
+          : Math.round(qty);
+        await store.addLoss({
+          fecha,
+          tipoHuevo,
+          unidad,
+          cantidad: qty,
+          totalCartones,
+          totalHuevos,
+          motivo: sheet.querySelector('#loss-motivo').value,
+          notas: (sheet.querySelector('#loss-notas').value || '').trim()
+        });
+        closeModal();
+        showToast(`Merma descontada (−${formatNumber(totalCartones, 2)} cart. de Tipo ${tipoHuevo})`);
+      });
+    });
+  };
+  container.querySelector('#btn-add-loss')?.addEventListener('click', openLossModal);
+  container.querySelector('#btn-card-add-loss')?.addEventListener('click', openLossModal);
+  container.querySelectorAll('[data-del-loss]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (confirm('¿Anular esta merma? Los huevos volverán al stock disponible.')) {
+        await store.deleteLoss(btn.dataset.delLoss);
+        showToast('Merma anulada');
       }
     });
   });
@@ -693,6 +817,7 @@ function resetExpenseFormState(uiState, settings) {
       ? (Number(settings?.estructuraCostos?.costoSeparadorPorCarton) || 0)
       : 0;
   uiState.expTotal = Math.round(uiState.expCantidad * uiState.expUnitario * 100) / 100;
+  uiState.expDiasCobertura = 7;
 }
 
 export function renderInsumosView(container, state, uiState) {
@@ -705,6 +830,7 @@ export function renderInsumosView(container, state, uiState) {
 
   if (!uiState.expFecha) uiState.expFecha = getTodayISO();
   if (!uiState.expCategoria) uiState.expCategoria = 'Alimento';
+  if (!uiState.expDiasCobertura) uiState.expDiasCobertura = 7;
 
   const editingExp = uiState.editingExpId
     ? expenses.find((x) => x.id === uiState.editingExpId) || null
@@ -742,9 +868,9 @@ export function renderInsumosView(container, state, uiState) {
       </div>
 
       <div class="stock-grid">
-        <div class="stock-card ${supplyInv.separadores.disponible < 0 ? 'stock-low' : 'stock-ok'}">
+        <div class="stock-card ${supplyInv.separadores.disponible < 0 || (supplyInv.separadores.diasRestantes !== null && supplyInv.separadores.diasRestantes <= 3) ? 'stock-low' : 'stock-ok'}">
           <div class="stock-card-top">
-            <span class="badge ${supplyInv.separadores.disponible < 0 ? 'badge-red' : 'badge-green'}">📦 Separadores</span>
+            <span class="badge ${supplyInv.separadores.disponible < 0 || (supplyInv.separadores.diasRestantes !== null && supplyInv.separadores.diasRestantes <= 3) ? 'badge-red' : 'badge-green'}">📦 Separadores</span>
             <span class="stock-eggs">${supplyInv.separadores.usaPromedioReal ? `${supplyInv.separadores.comprasCount} compra(s)` : 'Base config.'}</span>
           </div>
           <div class="stock-main">${formatNumber(supplyInv.separadores.disponible, 1)} disponibles</div>
@@ -752,25 +878,32 @@ export function renderInsumosView(container, state, uiState) {
             Entradas (Ini + Comp): ${formatNumber(supplyInv.separadores.inicial + supplyInv.separadores.comprados, 1)}
             <br>Consumidos en huevos: <strong>−${formatNumber(supplyInv.separadores.consumidos, 1)}</strong>
             <br>Costo prom.: <strong>${formatMoney(supplyInv.separadores.costoPromedio, settings)}</strong> / u.
+            ${supplyInv.separadores.diasRestantes !== null ? `<br>⏳ Alcanza para ~<strong>${formatNumber(supplyInv.separadores.diasRestantes, 1)} días</strong> (${formatNumber(supplyInv.separadores.consumoDiario, 1)} cart./día)` : ''}
           </div>
           ${supplyInv.separadores.disponible < 0 ? `
             <div class="text-red small mt-xs"><strong>⚠️ Faltan ${formatNumber(supplyInv.separadores.faltante, 1)} separadores (negativo). Repón stock.</strong></div>
-          ` : ''}
+          ` : (supplyInv.separadores.diasRestantes !== null && supplyInv.separadores.diasRestantes <= 3 ? `
+            <div class="text-red small mt-xs"><strong>🔴 ¡Alerta de recompra! Quedan ≤3 días de separadores.</strong></div>
+          ` : '')}
         </div>
 
-        <div class="stock-card ${supplyInv.alimento.disponible < 0 ? 'stock-low' : 'stock-ok'}">
+        <div class="stock-card ${supplyInv.alimento.disponible < 0 || (supplyInv.alimento.diasRestantes !== null && supplyInv.alimento.diasRestantes <= 3) ? 'stock-low' : 'stock-ok'}">
           <div class="stock-card-top">
-            <span class="badge ${supplyInv.alimento.disponible < 0 ? 'badge-red' : 'badge-green'}">🌾 Alimento (Sacos)</span>
+            <span class="badge ${supplyInv.alimento.disponible < 0 || (supplyInv.alimento.diasRestantes !== null && supplyInv.alimento.diasRestantes <= 3) ? 'badge-red' : 'badge-green'}">🌾 Alimento (Sacos)</span>
             <span class="stock-eggs">${supplyInv.alimento.usaPromedioReal ? `${supplyInv.alimento.comprasCount} compra(s)` : 'Base config.'}</span>
           </div>
           <div class="stock-main">${formatNumber(supplyInv.alimento.disponible, 1)} sacos</div>
           <div class="stock-sub">
             Ini: ${formatNumber(supplyInv.alimento.inicial, 1)} + Comp: ${formatNumber(supplyInv.alimento.comprados, 1)} − Uso: <strong>${formatNumber(supplyInv.alimento.consumidos, 1)}</strong>
             <br>Costo prom.: <strong>${formatMoney(supplyInv.alimento.costoPromedio, settings)}</strong> / saco
+            ${supplyInv.alimento.consumoAutoActivo ? `<br>🤖 Auto-descuento desde ${formatShortDateES(supplyInv.alimento.consumoAutoDesde)} (−${formatNumber(supplyInv.alimento.consumoAutoSacos, 2)} s.)` : ''}
+            ${supplyInv.alimento.diasRestantes !== null ? `<br>⏳ Alcanza para ~<strong>${formatNumber(supplyInv.alimento.diasRestantes, 1)} días</strong> (${formatNumber(supplyInv.alimento.consumoDiario, 2)} sacos/día)` : ''}
           </div>
           ${supplyInv.alimento.disponible < 0 ? `
             <div class="text-red small mt-xs"><strong>⚠️ Faltan ${formatNumber(supplyInv.alimento.faltante, 1)} sacos (negativo).</strong></div>
-          ` : ''}
+          ` : (supplyInv.alimento.diasRestantes !== null && supplyInv.alimento.diasRestantes <= 3 ? `
+            <div class="text-red small mt-xs"><strong>🔴 ¡Alerta de recompra! Alimento para ≤3 días.</strong></div>
+          ` : '')}
         </div>
       </div>
 
@@ -784,6 +917,14 @@ export function renderInsumosView(container, state, uiState) {
           <strong class="text-green">${formatMoney(be.precioSugeridoMargen20, settings)} – ${formatMoney(be.precioSugeridoMargen30, settings)}</strong>
         </div>
       </div>
+      ${be.alertasMargen.length > 0 ? `
+        <div class="stock-guard guard-warn mt-xs">
+          <div>
+            ⚠️ <strong>Alerta de margen:</strong> Con tu costo actual de <strong>${formatMoney(be.costoTotalContablePorCarton, settings)}/cartón</strong>,
+            ${be.alertasMargen.map((m) => `Tipo ${m.tipo} (${formatMoney(m.precioCarton, settings)}: ${m.estado === 'perdida' ? 'pérdida' : `${formatNumber(m.margenPct, 0)}% margen`})`).join(', ')}.
+          </div>
+        </div>
+      ` : ''}
 
       ${sortedFeedConsumptions.length > 0 ? `
         <div class="list-stack mt-xs">
@@ -856,10 +997,29 @@ export function renderInsumosView(container, state, uiState) {
           </div>
           ${cat === 'Separadores' ? `<p class="muted small mt-xs">ℹ️ Cada compra suma separadores vacíos al inventario. Cada vez que registras huevos en Producción, se restan automáticamente 1 a 1.</p>` : ''}
         ` : `
-          <label class="field">
-            <span>Monto Total Pagado (${escapeHtml(settings.moneda || '$')} USD)</span>
-            <input type="number" id="exp-total" min="0.01" step="any" inputmode="decimal" value="${uiState.expTotal || ''}" placeholder="0.00" required />
-          </label>
+          <div class="form-row-2">
+            <label class="field">
+              <span>Monto Total Pagado (${escapeHtml(settings.moneda || '$')} USD)</span>
+              <input type="number" id="exp-total" min="0.01" step="any" inputmode="decimal" value="${uiState.expTotal || ''}" placeholder="0.00" required />
+            </label>
+            ${cat === 'Mano de obra' ? `
+              <div class="field">
+                <span>Cobertura del pago (días que cubre)</span>
+                <div class="segmented-pills three-cols" id="exp-cobertura-pills">
+                  ${[{ d: 7, lbl: '7d Semanal' }, { d: 15, lbl: '15d Quinc.' }, { d: 30, lbl: '30d Mens.' }].map((opt) => `
+                    <button type="button" class="seg-btn ${Number(uiState.expDiasCobertura) === opt.d ? 'active' : ''}" data-exp-cobertura="${opt.d}">
+                      <strong>${opt.lbl}</strong>
+                    </button>
+                  `).join('')}
+                </div>
+                <small class="muted" id="exp-mo-daily-hint">
+                  ${Number(uiState.expTotal) > 0
+                    ? `Equivale a ${formatMoney(Number(uiState.expTotal) / (Number(uiState.expDiasCobertura) || 7), settings)}/día en tus costos`
+                    : 'Ej: si pagas $20 o $30 semanal, déjalo en 7d Semanal'}
+                </small>
+              </div>
+            ` : ''}
+          </div>
         `}
 
         <button type="submit" class="btn btn-primary btn-lg btn-block">
@@ -941,7 +1101,7 @@ export function renderInsumosView(container, state, uiState) {
                   ${escapeHtml(e.descripcion || e.categoria)}
                   ${e.cantidad && (e.categoria === 'Alimento' || e.categoria === 'Separadores')
                     ? ` · ${formatNumber(e.cantidad, 1)} u. x ${formatMoney(e.costoUnitario, settings)}`
-                    : ''}
+                    : (e.categoria === 'Mano de obra' ? ` · Cobertura: ${Number(e.diasCobertura) || ((Number(e.total) || 0) < 100 ? 7 : 30)} días` : '')}
                 </div>
               </div>
               <div class="inline-mini-actions">
@@ -971,33 +1131,69 @@ export function renderInsumosView(container, state, uiState) {
           <span>Alimento inicial disponible (sacos)</span>
           <input type="number" id="init-alim" min="0" step="any" inputmode="decimal" value="${Number(cur.sacosAlimento) || 0}" required />
         </label>
+        <label class="checkbox-field" style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+          <input type="checkbox" id="init-auto-alim" ${cur.consumoAlimentoAuto ? 'checked' : ''} />
+          <span>🤖 Descontar alimento automáticamente cada día (${formatNumber(supplyInv.alimento.consumoDiario, 2)} sacos/día)</span>
+        </label>
+        <label class="field" id="wrap-auto-desde" style="${cur.consumoAlimentoAuto ? '' : 'display:none;'}">
+          <span>Descontar automáticamente desde</span>
+          <input type="date" id="init-auto-desde" value="${escapeHtml(cur.consumoAlimentoAutoDesde || getTodayISO())}" />
+        </label>
         <button type="submit" class="btn btn-primary btn-block">💾 Guardar Stock Inicial</button>
       </form>
     `, (sheet) => {
+      const chk = sheet.querySelector('#init-auto-alim');
+      const wrapDesde = sheet.querySelector('#wrap-auto-desde');
+      chk?.addEventListener('change', () => {
+        if (wrapDesde) wrapDesde.style.display = chk.checked ? '' : 'none';
+      });
       sheet.querySelector('#modal-supply-init-form')?.addEventListener('submit', async (ev) => {
         ev.preventDefault();
         const separadores = Math.max(0, Number(sheet.querySelector('#init-sep').value) || 0);
         const sacosAlimento = Math.max(0, Number(sheet.querySelector('#init-alim').value) || 0);
+        const consumoAlimentoAuto = Boolean(sheet.querySelector('#init-auto-alim')?.checked);
+        const consumoAlimentoAutoDesde = consumoAlimentoAuto
+          ? (sheet.querySelector('#init-auto-desde')?.value || getTodayISO())
+          : (cur.consumoAlimentoAutoDesde || null);
         await store.saveSettings(
-          { ...settings, stockInicialInsumos: { separadores, sacosAlimento } },
-          { auditSummary: `Ajustó stock inicial insumos (Sep: ${separadores}, Alimento: ${sacosAlimento} sacos)` }
+          {
+            ...settings,
+            stockInicialInsumos: {
+              ...cur,
+              separadores,
+              sacosAlimento,
+              consumoAlimentoAuto,
+              consumoAlimentoAutoDesde
+            }
+          },
+          { auditSummary: `Ajustó stock inicial insumos (Sep: ${separadores}, Alim: ${sacosAlimento}s, Auto: ${consumoAlimentoAuto ? 'Sí' : 'No'})` }
         );
         closeModal();
-        showToast('Stock inicial de insumos actualizado');
+        showToast('Stock inicial y consumo de alimento actualizados');
       });
     });
   });
 
   container.querySelector('#btn-add-feed-use')?.addEventListener('click', () => {
+    const daySacos = Math.round(supplyInv.alimento.consumoDiario * 100) / 100;
+    const weekSacos = Math.round(supplyInv.alimento.consumoDiario * 7 * 100) / 100;
     openModal('Registrar Consumo de Alimento', `
       <form id="modal-feed-use-form" class="list-stack">
+        <div class="field">
+          <span>Acceso rápido (presiona para llenar)</span>
+          <div class="inline-mini-actions" style="flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary btn-xs" data-feed-preset="${daySacos}">1 día (${daySacos}s)</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-feed-preset="1">1 saco</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-feed-preset="${weekSacos}">1 semana (${weekSacos}s)</button>
+          </div>
+        </div>
         <label class="field">
           <span>Fecha</span>
           <input type="date" id="feed-use-fecha" value="${getTodayISO()}" required />
         </label>
         <label class="field">
           <span>Sacos consumidos</span>
-          <input type="number" id="feed-use-qty" min="0.1" step="any" inputmode="decimal" value="1" required />
+          <input type="number" id="feed-use-qty" min="0.05" step="any" inputmode="decimal" value="1" required />
         </label>
         <label class="field">
           <span>Notas (opcional)</span>
@@ -1006,6 +1202,12 @@ export function renderInsumosView(container, state, uiState) {
         <button type="submit" class="btn btn-primary btn-block">➖ Descontar de Alimento</button>
       </form>
     `, (sheet) => {
+      sheet.querySelectorAll('[data-feed-preset]').forEach((pbtn) => {
+        pbtn.addEventListener('click', () => {
+          const inp = sheet.querySelector('#feed-use-qty');
+          if (inp) inp.value = pbtn.dataset.feedPreset;
+        });
+      });
       sheet.querySelector('#modal-feed-use-form')?.addEventListener('submit', async (ev) => {
         ev.preventDefault();
         const cantidad = Math.max(0, Number(sheet.querySelector('#feed-use-qty').value) || 0);
@@ -1071,12 +1273,32 @@ export function renderInsumosView(container, state, uiState) {
   };
   cantEl?.addEventListener('input', recalcTotal);
   unitEl?.addEventListener('input', recalcTotal);
+  container.querySelectorAll('[data-exp-cobertura]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      uiState.expDiasCobertura = Number(btn.dataset.expCobertura) || 7;
+      container.querySelectorAll('[data-exp-cobertura]').forEach((b) => {
+        b.classList.toggle('active', Number(b.dataset.expCobertura) === uiState.expDiasCobertura);
+      });
+      const hint = container.querySelector('#exp-mo-daily-hint');
+      const totVal = Number(container.querySelector('#exp-total')?.value) || 0;
+      if (hint && totVal > 0) {
+        hint.textContent = `Equivale a ${formatMoney(totVal / uiState.expDiasCobertura, settings)}/día en tus costos`;
+      }
+    });
+  });
+
   totalEl?.addEventListener('input', () => {
     uiState.expTotal = Number(totalEl.value) || 0;
     if (cantEl && unitEl && Number(cantEl.value) > 0) {
       const avg = uiState.expTotal / Number(cantEl.value);
       unitEl.value = Math.round(avg * 10000) / 10000;
       uiState.expUnitario = Number(unitEl.value) || 0;
+    }
+    const hint = container.querySelector('#exp-mo-daily-hint');
+    if (hint && cat === 'Mano de obra') {
+      hint.textContent = uiState.expTotal > 0
+        ? `Equivale a ${formatMoney(uiState.expTotal / (Number(uiState.expDiasCobertura) || 7), settings)}/día en tus costos`
+        : 'Ej: si pagas $20 o $30 semanal, déjalo en 7d Semanal';
     }
   });
 
@@ -1096,7 +1318,8 @@ export function renderInsumosView(container, state, uiState) {
       descripcion: descripcion || cat,
       cantidad,
       costoUnitario,
-      total
+      total,
+      diasCobertura: cat === 'Mano de obra' ? (Number(uiState.expDiasCobertura) || 7) : null
     };
 
     const wasEdit = Boolean(uiState.editingExpId);
@@ -1107,6 +1330,17 @@ export function renderInsumosView(container, state, uiState) {
     }
 
     resetExpenseFormState(uiState, settings);
+    if (cat === 'Alimento' || cat === 'Separadores') {
+      const updatedBe = calculateBreakEven(store.getSnapshot());
+      if (updatedBe.alertasMargen.length > 0) {
+        const affected = updatedBe.alertasMargen.map((m) => `Tipo ${m.tipo}`).join(', ');
+        showToast(
+          `Guardado. ⚠️ Costo (${formatMoney(updatedBe.costoTotalContablePorCarton, settings)}/cart.) deja margen bajo o negativo en: ${affected}.`,
+          'warning'
+        );
+        return;
+      }
+    }
     showToast(wasEdit
       ? `Compra/gasto actualizado (${cat}: ${formatMoney(total, settings)})`
       : `Gasto guardado: ${cat} (${formatMoney(total, settings)})`);
@@ -1123,6 +1357,7 @@ export function renderInsumosView(container, state, uiState) {
       uiState.expCantidad = Number(target.cantidad) || 1;
       uiState.expUnitario = Number(target.costoUnitario) || Number(target.total) || 0;
       uiState.expTotal = Number(target.total) || 0;
+      uiState.expDiasCobertura = Number(target.diasCobertura) || ((Number(target.total) || 0) < 100 ? 7 : 30);
       renderInsumosView(container, store.getSnapshot(), uiState);
       container.querySelector('#exp-form-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });

@@ -71,13 +71,14 @@ export function formatCajasYCartones(totalCartones, settings, short = false) {
  * para evitar colisiones offline entre ambos teléfonos.
  */
 export function calculateInventory(state) {
-  const { settings, productions = [], sales = [] } = state;
+  const { settings, productions = [], sales = [], losses = [] } = state;
   const { huevosPorCarton, cartonesPorCaja } = getEquivalencias(settings);
 
   const byType = {};
   let totalDisponibleCartones = 0;
   let totalProducidoCartones = 0;
   let totalVendidoCartones = 0;
+  let totalMermaCartones = 0;
   let valorInventarioEstimado = 0;
 
   for (const tipo of EGG_TYPES) {
@@ -99,7 +100,14 @@ export function calculateInventory(state) {
       }
     }
 
-    const disponibleCartones = Math.round((inicial + producido - vendido) * 100) / 100;
+    let merma = 0;
+    for (const l of losses) {
+      if (l.tipoHuevo === tipo) {
+        merma += Number(l.totalCartones) || 0;
+      }
+    }
+
+    const disponibleCartones = Math.round((inicial + producido - vendido - merma) * 100) / 100;
     const disponibleHuevos = Math.round(disponibleCartones * huevosPorCarton);
     const precioCarton = Number(settings?.precios?.[tipo]?.carton) || 0;
 
@@ -108,6 +116,7 @@ export function calculateInventory(state) {
       inicialCartones: inicial,
       producidoCartones: Math.round(producido * 100) / 100,
       vendidoCartones: Math.round(vendido * 100) / 100,
+      mermaCartones: Math.round(merma * 100) / 100,
       disponibleCartones,
       disponibleHuevos,
       disponibleCajasDecimal: Math.round((disponibleCartones / cartonesPorCaja) * 100) / 100,
@@ -118,6 +127,7 @@ export function calculateInventory(state) {
     totalDisponibleCartones += disponibleCartones;
     totalProducidoCartones += producido;
     totalVendidoCartones += vendido;
+    totalMermaCartones += merma;
     valorInventarioEstimado += byType[tipo].valorEstimado;
   }
 
@@ -127,6 +137,7 @@ export function calculateInventory(state) {
     totalDisponibleHuevos: Math.round(totalDisponibleCartones * huevosPorCarton),
     totalProducidoCartones: Math.round(totalProducidoCartones * 100) / 100,
     totalVendidoCartones: Math.round(totalVendidoCartones * 100) / 100,
+    totalMermaCartones: Math.round(totalMermaCartones * 100) / 100,
     valorInventarioEstimado
   };
 }
@@ -179,11 +190,42 @@ export function calculateSupplyInventory(state) {
   const sepCostoBase = Number(ec.costoSeparadorPorCarton) || 0;
   const sepCostoPromedio = sepComprados > 0 ? sepGastado / sepComprados : sepCostoBase;
 
+  const { cartonesPorCaja } = getEquivalencias(settings);
+  const dailySummaries = getDailyProductionSummaries(productions, settings);
+  let cartRecent = 0;
+  let diasRecent = 0;
+  for (const d of dailySummaries) {
+    cartRecent += d.totalCartones;
+    diasRecent += d.diasPeriodo || 1;
+    if (diasRecent >= 30) break;
+  }
+  const refCartonesDia = ((Number(settings?.referenciaSemanal?.cajasHuevoSemana) || 0) * cartonesPorCaja) / 7;
+  const sepConsumoDiario = diasRecent > 0 ? cartRecent / diasRecent : refCartonesDia;
+  const sepDiasRestantes = sepConsumoDiario > 0
+    ? Math.max(0, Math.round((sepDisponible / sepConsumoDiario) * 10) / 10)
+    : null;
+
+  const sacosPorSemana = Number(ec.sacosPorSemana) || Number(settings?.referenciaSemanal?.sacosAlimentoSemana) || 3.5;
+  const alimConsumoDiario = sacosPorSemana / 7;
+  const consumoAutoActivo = Boolean(initInsumos.consumoAlimentoAuto);
+  const consumoAutoDesde = initInsumos.consumoAlimentoAutoDesde || null;
+  let diasAutoTranscurridos = 0;
+  if (consumoAutoActivo && consumoAutoDesde) {
+    const startDt = parseISODate(consumoAutoDesde);
+    const todayDt = parseISODate(getTodayISO());
+    diasAutoTranscurridos = Math.max(0, Math.floor((todayDt - startDt) / 86400000));
+  }
+  const consumoAutoSacos = Math.round(diasAutoTranscurridos * alimConsumoDiario * 100) / 100;
+
   const alimInicial = Number(initInsumos.sacosAlimento) || 0;
-  const alimConsumidos = (feedConsumptions || []).reduce((s, f) => s + (Number(f?.cantidad) || 0), 0);
+  const alimConsumidosManual = (feedConsumptions || []).reduce((s, f) => s + (Number(f?.cantidad) || 0), 0);
+  const alimConsumidos = alimConsumidosManual + consumoAutoSacos;
   const alimDisponible = Math.round((alimInicial + alimComprados - alimConsumidos) * 100) / 100;
   const alimCostoBase = Number(ec.precioSaco) || 0;
   const alimCostoPromedio = alimComprados > 0 ? alimGastado / alimComprados : alimCostoBase;
+  const alimDiasRestantes = alimConsumoDiario > 0
+    ? Math.max(0, Math.round((alimDisponible / alimConsumoDiario) * 10) / 10)
+    : null;
 
   return {
     separadores: {
@@ -192,6 +234,8 @@ export function calculateSupplyInventory(state) {
       consumidos: prodCartonesTotal,
       disponible: sepDisponible,
       faltante: sepDisponible < 0 ? Math.round(Math.abs(sepDisponible) * 100) / 100 : 0,
+      consumoDiario: Math.round(sepConsumoDiario * 100) / 100,
+      diasRestantes: sepDiasRestantes,
       totalGastado: sepGastado,
       comprasCount: sepComprasCount,
       usaPromedioReal: sepComprados > 0,
@@ -201,9 +245,16 @@ export function calculateSupplyInventory(state) {
     alimento: {
       inicial: alimInicial,
       comprados: Math.round(alimComprados * 100) / 100,
+      consumidosManual: Math.round(alimConsumidosManual * 100) / 100,
+      consumoAutoActivo,
+      consumoAutoDesde,
+      diasAutoTranscurridos,
+      consumoAutoSacos,
       consumidos: Math.round(alimConsumidos * 100) / 100,
       disponible: alimDisponible,
       faltante: alimDisponible < 0 ? Math.round(Math.abs(alimDisponible) * 100) / 100 : 0,
+      consumoDiario: Math.round(alimConsumoDiario * 100) / 100,
+      diasRestantes: alimDiasRestantes,
       totalGastado: alimGastado,
       comprasCount: alimComprasCount,
       usaPromedioReal: alimComprados > 0,
@@ -754,6 +805,7 @@ export function calculateBreakEven(state) {
 
   let manoObra30d = 0;
   let manoObraCount30d = 0;
+  let manoObraDiasCubiertos = 0;
   let manoObraTotalHistorico = 0;
   let otros30d = 0;
   let otrosCount30d = 0;
@@ -764,6 +816,8 @@ export function calculateBreakEven(state) {
       if (!exp.fecha || exp.fecha >= cutoff30ISO) {
         manoObra30d += m;
         manoObraCount30d += 1;
+        const diasCob = Number(exp?.diasCobertura) || (m < 100 ? 7 : 30);
+        manoObraDiasCubiertos += diasCob;
       }
     } else if (exp?.categoria !== 'Alimento' && exp?.categoria !== 'Separadores') {
       if (!exp.fecha || exp.fecha >= cutoff30ISO) {
@@ -773,7 +827,8 @@ export function calculateBreakEven(state) {
     }
   }
   const usaManoObraReal = manoObraModo !== 'fijo' && manoObra30d > 0;
-  const manoObraMensual = usaManoObraReal ? manoObra30d : manoObraConfig;
+  const manoObraDiariaReal = manoObraDiasCubiertos > 0 ? manoObra30d / manoObraDiasCubiertos : 0;
+  const manoObraMensual = usaManoObraReal ? (manoObraDiariaReal * 30) : manoObraConfig;
   const otrosRealesMensuales = manoObraModo !== 'fijo' ? otros30d : 0;
 
   const valorInfra = Number(ec.valorInfraestructura) || 0;
@@ -871,6 +926,26 @@ export function calculateBreakEven(state) {
     ? (totalCostosFijosYAlimentoDiario / baseCartonesDiaCosto) + costoSeparadorPorCarton
     : 0;
 
+  const margenesPorTipo = EGG_TYPES.map((t) => {
+    const precioCarton = Number(settings?.precios?.[t]?.carton) || 0;
+    const diferencia = precioCarton - costoTotalContablePorCarton;
+    const margenPct = precioCarton > 0 ? (diferencia / precioCarton) * 100 : 0;
+    let estado = 'ok';
+    if (costoTotalContablePorCarton > 0 && precioCarton > 0) {
+      if (diferencia < 0) estado = 'perdida';
+      else if (margenPct < 10) estado = 'bajo';
+    }
+    return {
+      tipo: t,
+      precioCarton,
+      costoCarton: costoTotalContablePorCarton,
+      diferencia,
+      margenPct,
+      estado
+    };
+  });
+  const alertasMargen = margenesPorTipo.filter((m) => m.estado !== 'ok');
+
   return {
     alimentoDiario,
     alimentoMensual,
@@ -881,6 +956,7 @@ export function calculateBreakEven(state) {
     manoObraModo,
     manoObra30d,
     manoObraCount30d,
+    manoObraDiasCubiertos,
     manoObraTotalHistorico,
     otros30d,
     otrosCount30d,
@@ -923,7 +999,9 @@ export function calculateBreakEven(state) {
     promedioRealCajasDia,
     hoyCartones,
     diasAnalizados,
-    diferenciaVsEquilibrio: promedioRealCartonesDia - peCartonesDia
+    diferenciaVsEquilibrio: promedioRealCartonesDia - peCartonesDia,
+    margenesPorTipo,
+    alertasMargen
   };
 }
 
