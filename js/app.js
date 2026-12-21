@@ -3,6 +3,7 @@ import { getTotalAves } from './calculations.js';
 import { exportToExcel } from './excel-export.js';
 import { renderProduccionView, renderInsumosView } from './views-campo.js';
 import { renderVentasView, renderFinanzasView } from './views-admin.js';
+import { renderEstadisticasView } from './views-stats.js';
 import { renderConfigView } from './views-config.js';
 import { escapeHtml, showToast } from './ui-helpers.js';
 import { syncAuthFromSettings, isSessionUnlocked, getStoredAuth } from './auth.js';
@@ -21,6 +22,7 @@ const TABS = [
   { id: 'insumos', label: 'Insumos', icon: '🌾', roles: ['campo', 'all'] },
   { id: 'ventas', label: 'Ventas', icon: '🚚', roles: ['admin', 'all'] },
   { id: 'finanzas', label: 'Finanzas', icon: '📈', roles: ['admin', 'all'] },
+  { id: 'estadisticas', label: 'Estadísticas', icon: '📊', roles: ['admin', 'all'] },
   { id: 'config', label: 'Ajustes', icon: '⚙️', roles: ['campo', 'admin', 'all'] }
 ];
 
@@ -37,8 +39,35 @@ function getVisibleTabs() {
   return TABS.filter((t) => t.roles.includes(uiState.role));
 }
 
+function renderSyncBadge(state) {
+  const { syncStatus } = state;
+  const syncBadge = document.getElementById('sync-status-badge');
+  if (!syncBadge) return;
+  let cls = 'sync-local';
+  let text = '📱 Modo Local';
+  if (syncStatus.mode === 'firebase' || syncStatus.mode === 'cloud') {
+    if (syncStatus.error) {
+      cls = 'sync-pending';
+      text = '⚠️ Sin sincronizar';
+    } else if (!syncStatus.online || syncStatus.pendingWrites) {
+      cls = 'sync-pending';
+      text = syncStatus.pendingWrites ? '⏳ Offline (Pendiente)' : '📡 Offline (Caché)';
+    } else {
+      cls = 'sync-ok';
+      text = '☁️ Sincronizado';
+    }
+    syncBadge.title = syncStatus.error || 'Toca para sincronizar ahora';
+    syncBadge.style.cursor = 'pointer';
+  } else {
+    syncBadge.title = '';
+    syncBadge.style.cursor = '';
+  }
+  syncBadge.className = `sync-badge ${cls}`;
+  syncBadge.textContent = text;
+}
+
 function renderHeaderAndNav(state) {
-  const { settings, syncStatus, mortalities = [] } = state;
+  const { settings, mortalities = [] } = state;
   const totalAves = getTotalAves(settings, mortalities);
 
   const titleEl = document.getElementById('app-farm-name');
@@ -46,31 +75,7 @@ function renderHeaderAndNav(state) {
   if (titleEl) titleEl.textContent = settings.nombreGranja || 'Granja Avícola La Costa';
   if (subtitleEl) subtitleEl.textContent = `${totalAves} aves activas · ${(settings.galpones || []).length} galpón(es)`;
 
-  // Sync badge
-  const syncBadge = document.getElementById('sync-status-badge');
-  if (syncBadge) {
-    let cls = 'sync-local';
-    let text = '📱 Modo Local';
-    if (syncStatus.mode === 'firebase' || syncStatus.mode === 'cloud') {
-      if (syncStatus.error) {
-        cls = 'sync-pending';
-        text = '⚠️ Sin sincronizar';
-      } else if (!syncStatus.online || syncStatus.pendingWrites) {
-        cls = 'sync-pending';
-        text = syncStatus.pendingWrites ? '⏳ Offline (Pendiente)' : '📡 Offline (Caché)';
-      } else {
-        cls = 'sync-ok';
-        text = '☁️ Sincronizado';
-      }
-      syncBadge.title = syncStatus.error || 'Toca para sincronizar ahora';
-      syncBadge.style.cursor = 'pointer';
-    } else {
-      syncBadge.title = '';
-      syncBadge.style.cursor = '';
-    }
-    syncBadge.className = `sync-badge ${cls}`;
-    syncBadge.textContent = text;
-  }
+  renderSyncBadge(state);
 
   // Role selector
   document.querySelectorAll('[data-role-btn]').forEach((btn) => {
@@ -141,6 +146,9 @@ function renderMainContent(state) {
     case 'finanzas':
       renderFinanzasView(main, state, uiState);
       break;
+    case 'estadisticas':
+      renderEstadisticasView(main, state, uiState);
+      break;
     case 'config':
       renderConfigView(main, state, uiState);
       break;
@@ -160,7 +168,9 @@ function renderApp(state) {
       uiState.lastRenderedAuthState = hasAuth;
       renderAuthScreen(state, () => {
         if (store.syncStatus.mode === 'cloud') {
-          store.syncNow({ force: true });
+          store.syncNow({ force: true }).then(() => store.refreshBcvRate({ silent: true }));
+        } else {
+          store.refreshBcvRate({ silent: true });
         }
         renderApp(store.getSnapshot());
       }, state.syncStatus?.error || '');
@@ -170,7 +180,32 @@ function renderApp(state) {
 
   document.body.classList.remove('is-locked');
   renderHeaderAndNav(state);
-  renderMainContent(state);
+
+  const mainEl = document.getElementById('main-content');
+  const activeEl = document.activeElement;
+  const isTypingInMain = Boolean(
+    mainEl &&
+    activeEl &&
+    mainEl.contains(activeEl) &&
+    ['INPUT', 'SELECT', 'TEXTAREA'].includes(activeEl.tagName)
+  );
+
+  if (isTypingInMain) {
+    if (!uiState.deferredRenderBound) {
+      uiState.deferredRenderBound = true;
+      activeEl.addEventListener('blur', () => {
+        uiState.deferredRenderBound = false;
+        setTimeout(() => {
+          const curActive = document.activeElement;
+          if (!mainEl.contains(curActive) || !['INPUT', 'SELECT', 'TEXTAREA'].includes(curActive?.tagName)) {
+            renderMainContent(store.getSnapshot());
+          }
+        }, 120);
+      }, { once: true });
+    }
+  } else {
+    renderMainContent(state);
+  }
   refreshAuditModalIfOpen(state);
 }
 
@@ -258,5 +293,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     unlockApp();
   }
   store.subscribe((state) => renderApp(state));
+  store.subscribeStatus((state) => renderSyncBadge(state));
   await store.init();
+  if (isSessionUnlocked()) {
+    store.refreshBcvRate({ silent: true });
+  }
 });

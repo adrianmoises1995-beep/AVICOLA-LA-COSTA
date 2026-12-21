@@ -1,4 +1,4 @@
-const CACHE_NAME = 'avicola-la-costa-v1.10.0';
+const CACHE_NAME = 'avicola-la-costa-v1.11.0';
 
 const APP_SHELL = [
   './',
@@ -17,6 +17,7 @@ const APP_SHELL = [
   './js/ui-helpers.js',
   './js/views-campo.js',
   './js/views-admin.js',
+  './js/views-stats.js',
   './js/views-config.js',
   './js/app.js',
   './assets/icons/icon.svg',

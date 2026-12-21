@@ -696,7 +696,7 @@ export function calculateCashFlow(state, periodType = 'semana', anchorDateStr = 
  * Estructura de Costos, Depreciación, Amortización y Punto de Equilibrio
  */
 export function calculateBreakEven(state) {
-  const { settings, productions = [], sales = [] } = state;
+  const { settings, productions = [], sales = [], expenses = [] } = state;
   const { cartonesPorCaja } = getEquivalencias(settings);
   const ec = settings.estructuraCostos || {};
   const supplyInv = calculateSupplyInventory(state);
@@ -708,8 +708,29 @@ export function calculateBreakEven(state) {
   const costoSeparadorPorCarton = supplyInv.separadores.usaPromedioReal
     ? supplyInv.separadores.costoPromedio
     : costoSeparadorConfig;
-  const manoObraMensual = Number(ec.manoObraMensual) || 0;
+  const manoObraConfig = Number(ec.manoObraMensual) || 0;
+  const manoObraModo = ec.manoObraModo === 'fijo' ? 'fijo' : 'auto';
   const gastosOperativosMensuales = Number(ec.gastosOperativosMensuales) || 0;
+
+  const cutoffDate = parseISODate(getTodayISO());
+  cutoffDate.setDate(cutoffDate.getDate() - 30);
+  const cutoff30ISO = formatISODate(cutoffDate);
+
+  let manoObra30d = 0;
+  let manoObraCount30d = 0;
+  let manoObraTotalHistorico = 0;
+  for (const exp of expenses) {
+    if (exp?.categoria === 'Mano de obra') {
+      const m = Number(exp.total) || 0;
+      manoObraTotalHistorico += m;
+      if (!exp.fecha || exp.fecha >= cutoff30ISO) {
+        manoObra30d += m;
+        manoObraCount30d += 1;
+      }
+    }
+  }
+  const usaManoObraReal = manoObraModo !== 'fijo' && manoObra30d > 0;
+  const manoObraMensual = usaManoObraReal ? manoObra30d : manoObraConfig;
 
   const valorInfra = Number(ec.valorInfraestructura) || 0;
   const vidaUtilInfraMeses = Math.max(1, Number(ec.vidaUtilInfraMeses) || 60);
@@ -811,6 +832,14 @@ export function calculateBreakEven(state) {
     alimentoMensual,
     fijosOperativosDiarios,
     fijosOperativosMensuales,
+    manoObraMensual,
+    manoObraConfig,
+    manoObraModo,
+    manoObra30d,
+    manoObraCount30d,
+    manoObraTotalHistorico,
+    usaManoObraReal,
+    manoObraDiaria: manoObraMensual / 30,
     depreciacionDiaria,
     depreciacionMensual,
     amortizacionLoteDiaria,
@@ -848,5 +877,214 @@ export function calculateBreakEven(state) {
     hoyCartones,
     diasAnalizados,
     diferenciaVsEquilibrio: promedioRealCartonesDia - peCartonesDia
+  };
+}
+
+/**
+ * Estadísticas visuales de ventas por tipo de huevo, precios y clientes
+ */
+export function calculateSalesStatistics(state, periodFilter = 'all') {
+  const { settings, sales = [], expenses = [], productions = [] } = state;
+  const { huevosPorCarton, cartonesPorCaja } = getEquivalencias(settings);
+  const todayISO = getTodayISO();
+
+  let start = '';
+  let end = '9999-12-31';
+  let periodLabel = 'Todo el historial';
+
+  if (periodFilter === 'semana') {
+    const b = getWeekBounds(todayISO);
+    start = b.start;
+    end = b.end;
+    periodLabel = b.label;
+  } else if (periodFilter === 'mes') {
+    const b = getPeriodBounds('mes', todayISO);
+    start = b.start;
+    end = b.end;
+    periodLabel = b.label;
+  } else if (periodFilter === '30d') {
+    const d = parseISODate(todayISO);
+    d.setDate(d.getDate() - 30);
+    start = formatISODate(d);
+    end = todayISO;
+    periodLabel = `Últimos 30 días (${formatShortDateES(start)} - ${formatShortDateES(end)})`;
+  }
+
+  const inFilter = (dateStr) => {
+    if (periodFilter === 'all') return true;
+    return Boolean(dateStr) && dateStr >= start && dateStr <= end;
+  };
+
+  const filteredSales = sales.filter((s) => inFilter(s.fecha));
+  const filteredExpenses = expenses.filter((e) => inFilter(e.fecha));
+  const filteredProductions = productions.filter((p) => inFilter(p.fecha));
+
+  const eggMap = {};
+  for (const t of EGG_TYPES) {
+    eggMap[t] = {
+      tipo: t,
+      cartones: 0,
+      huevos: 0,
+      ingresosUSD: 0,
+      ventasCount: 0,
+      pctCartones: 0,
+      pctIngresos: 0,
+      precioPromedioCarton: 0
+    };
+  }
+
+  const priceMap = new Map();
+  const clientMap = new Map();
+
+  let totalCartonesVendidos = 0;
+  let totalVendidoUSD = 0;
+  let totalCobradoUSD = 0;
+  let totalPendienteUSD = 0;
+
+  for (const s of filteredSales) {
+    const cartones = Number(s.totalCartones) || (
+      s.unidad === 'caja'
+        ? (Number(s.cantidad) || 0) * cartonesPorCaja
+        : (Number(s.cantidad) || 0)
+    );
+    const monto = Number(s.totalVenta) || 0;
+    const precioPorCarton = cartones > 0
+      ? Math.round((monto / cartones) * 100) / 100
+      : (Number(s.precioUnitario) || 0);
+
+    totalCartonesVendidos += cartones;
+    totalVendidoUSD += monto;
+    if (s.estado === 'Pagado') {
+      totalCobradoUSD += monto;
+    } else {
+      totalPendienteUSD += monto;
+    }
+
+    if (eggMap[s.tipoHuevo]) {
+      eggMap[s.tipoHuevo].cartones += cartones;
+      eggMap[s.tipoHuevo].huevos += Math.round(cartones * huevosPorCarton);
+      eggMap[s.tipoHuevo].ingresosUSD += monto;
+      eggMap[s.tipoHuevo].ventasCount += 1;
+    }
+
+    const priceKey = `${s.tipoHuevo || 'Huevo'}|${precioPorCarton.toFixed(2)}`;
+    if (!priceMap.has(priceKey)) {
+      priceMap.set(priceKey, {
+        key: priceKey,
+        tipoHuevo: s.tipoHuevo || 'Huevo',
+        precioPorCarton,
+        cartones: 0,
+        ventasCount: 0,
+        ingresosUSD: 0
+      });
+    }
+    const pEntry = priceMap.get(priceKey);
+    pEntry.cartones += cartones;
+    pEntry.ventasCount += 1;
+    pEntry.ingresosUSD += monto;
+
+    const cKey = s.clienteId || `nombre:${s.clienteNombre || 'Venta Mostrador'}`;
+    if (!clientMap.has(cKey)) {
+      clientMap.set(cKey, {
+        id: cKey,
+        nombre: s.clienteNombre || 'Venta Mostrador / Contado',
+        ventasCount: 0,
+        cartones: 0,
+        totalUSD: 0,
+        pagadoUSD: 0,
+        pendienteUSD: 0
+      });
+    }
+    const cEntry = clientMap.get(cKey);
+    cEntry.ventasCount += 1;
+    cEntry.cartones += cartones;
+    cEntry.totalUSD += monto;
+    if (s.estado === 'Pagado') {
+      cEntry.pagadoUSD += monto;
+    } else {
+      cEntry.pendienteUSD += monto;
+    }
+  }
+
+  const byEggType = EGG_TYPES.map((t) => {
+    const e = eggMap[t];
+    return {
+      ...e,
+      cartones: Math.round(e.cartones * 100) / 100,
+      pctCartones: totalCartonesVendidos > 0 ? (e.cartones / totalCartonesVendidos) * 100 : 0,
+      pctIngresos: totalVendidoUSD > 0 ? (e.ingresosUSD / totalVendidoUSD) * 100 : 0,
+      precioPromedioCarton: e.cartones > 0 ? e.ingresosUSD / e.cartones : 0
+    };
+  });
+
+  const topEggType = [...byEggType].sort((a, b) => b.cartones - a.cartones)[0] || null;
+
+  const priceDistribution = Array.from(priceMap.values())
+    .map((p) => ({
+      ...p,
+      cartones: Math.round(p.cartones * 100) / 100,
+      pctCartones: totalCartonesVendidos > 0 ? (p.cartones / totalCartonesVendidos) * 100 : 0
+    }))
+    .sort((a, b) => b.cartones - a.cartones || b.ventasCount - a.ventasCount);
+
+  const topPricePoint = priceDistribution[0] || null;
+
+  const byClient = Array.from(clientMap.values())
+    .map((c) => ({
+      ...c,
+      cartones: Math.round(c.cartones * 100) / 100,
+      pctTotal: totalVendidoUSD > 0 ? (c.totalUSD / totalVendidoUSD) * 100 : 0
+    }))
+    .sort((a, b) => b.totalUSD - a.totalUSD || b.cartones - a.cartones);
+
+  const topClient = byClient[0] || null;
+
+  const expensesSummary = {
+    total: 0,
+    Alimento: 0,
+    Separadores: 0,
+    'Mano de obra': 0,
+    Otros: 0
+  };
+  for (const exp of filteredExpenses) {
+    const m = Number(exp.total) || 0;
+    expensesSummary.total += m;
+    if (Object.prototype.hasOwnProperty.call(expensesSummary, exp.categoria)) {
+      expensesSummary[exp.categoria] += m;
+    } else {
+      expensesSummary.Otros += m;
+    }
+  }
+
+  let totalCartonesProducidos = 0;
+  for (const p of filteredProductions) {
+    for (const t of EGG_TYPES) {
+      const c = Number(p?.totalCartonesPorTipo?.[t]);
+      totalCartonesProducidos += !Number.isNaN(c)
+        ? c
+        : toCartones(p?.cajas?.[t] || 0, p?.cartones?.[t] || 0, settings);
+    }
+  }
+
+  return {
+    periodFilter,
+    periodLabel,
+    totalVentasCount: filteredSales.length,
+    totalCartonesVendidos: Math.round(totalCartonesVendidos * 100) / 100,
+    totalHuevosVendidos: Math.round(totalCartonesVendidos * huevosPorCarton),
+    totalCartonesProducidos: Math.round(totalCartonesProducidos * 100) / 100,
+    totalVendidoUSD,
+    totalCobradoUSD,
+    totalPendienteUSD,
+    ticketPromedioUSD: filteredSales.length > 0 ? totalVendidoUSD / filteredSales.length : 0,
+    precioPromedioCarton: totalCartonesVendidos > 0 ? totalVendidoUSD / totalCartonesVendidos : 0,
+    byEggType,
+    topEggType: topEggType && topEggType.cartones > 0 ? topEggType : null,
+    priceDistribution,
+    topPricePoint,
+    byClient,
+    topClient,
+    expensesSummary,
+    weeklyComparison: calculateWeeklyTraceability(state).slice(0, 8).reverse()
   };
 }

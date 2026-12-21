@@ -81,7 +81,7 @@ export function renderConfigView(container, state) {
         ${syncStatus.mode === 'cloud' ? `
           <button type="button" class="btn btn-primary" id="btn-cloud-sync-now">🔄 Sincronizar Ahora</button>
         ` : ''}
-        <button type="button" class="btn btn-secondary" id="btn-refresh-app">📲 Actualizar App (v1.10)</button>
+        <button type="button" class="btn btn-secondary" id="btn-refresh-app">📲 Actualizar App (v1.11)</button>
         <button type="button" class="btn btn-secondary" id="btn-fb-guide">📖 Guía Firebase (Opcional)</button>
         ${syncStatus.mode === 'firebase' && store.hasLocalOnlyData() ? `
           <button type="button" class="btn btn-secondary" id="btn-push-local">☁️ Subir datos locales a Firebase</button>
@@ -211,10 +211,17 @@ export function renderConfigView(container, state) {
             <span>Nombre de la granja</span>
             <input type="text" id="cfg-nombre-granja" value="${escapeHtml(settings.nombreGranja || 'Granja Avícola La Costa')}" />
           </label>
-          <label class="field">
-            <span>Tasa Dólar BCV (Bs. / USD)</span>
-            <input type="number" id="cfg-tasa-bcv" min="0.01" step="0.01" inputmode="decimal" value="${Number(settings.tasaBCV) || 939.32}" required />
-          </label>
+          <div class="field">
+            <div class="field-head-inline">
+              <span>Tasa Dólar BCV (Bs. / USD)</span>
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-cfg-refresh-bcv">🔄 Actualizar BCV</button>
+            </div>
+            <input type="number" id="cfg-tasa-bcv" min="0.01" step="any" inputmode="decimal" value="${Number(settings.tasaBCV) || 939.32}" required />
+            <label class="small muted mt-xs" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="cfg-tasa-bcv-auto" ${settings.tasaBCVAuto !== false ? 'checked' : ''} />
+              <span>Actualizar tasa BCV automáticamente cada día${settings.tasaBCVUpdatedAt ? ` (${escapeHtml(settings.tasaBCVUpdatedAt)})` : ''}</span>
+            </label>
+          </div>
         </div>
 
         <div class="form-row-2">
@@ -416,12 +423,14 @@ export function renderConfigView(container, state) {
       stockInicial[t] = Number(container.querySelector(`.cfg-stock-ini[data-tipo="${t}"]`).value) || 0;
     }
 
+    const latestSettings = store.getSnapshot().settings;
     const updated = {
-      ...settings,
+      ...latestSettings,
       nombreGranja: container.querySelector('#cfg-nombre-granja').value.trim() || 'Granja Avícola La Costa',
       moneda: container.querySelector('#cfg-moneda').value.trim() || '$',
       decimales: container.querySelector('#cfg-decimales').value,
-      tasaBCV: Math.max(0.01, Number(container.querySelector('#cfg-tasa-bcv').value) || DEFAULT_SETTINGS.tasaBCV),
+      tasaBCV: Math.max(0.01, Number(String(container.querySelector('#cfg-tasa-bcv').value).replace(',', '.')) || DEFAULT_SETTINGS.tasaBCV),
+      tasaBCVAuto: Boolean(container.querySelector('#cfg-tasa-bcv-auto')?.checked),
       galpones: readGalponRows(),
       equivalencias: {
         huevosPorCarton: Math.max(1, Number(container.querySelector('#cfg-huevos-carton').value) || 30),
@@ -435,8 +444,19 @@ export function renderConfigView(container, state) {
       stockInicial
     };
 
-    await store.saveSettings(updated);
+    await store.saveSettings(updated, { immediate: true });
     showToast('Configuración guardada y sincronizada');
+  });
+
+  container.querySelector('#btn-cfg-refresh-bcv')?.addEventListener('click', async () => {
+    const res = await store.refreshBcvRate({ force: true, silent: false });
+    if (res.ok) {
+      const inp = container.querySelector('#cfg-tasa-bcv');
+      if (inp) inp.value = res.rate;
+      showToast(`Tasa BCV oficial actualizada: Bs. ${res.rate.toFixed(2)} (${res.source})`);
+    } else {
+      showToast(res.error || 'No se pudo consultar la tasa BCV', 'warning');
+    }
   });
 
   container.querySelector('#btn-reset-usd-prices')?.addEventListener('click', () => {

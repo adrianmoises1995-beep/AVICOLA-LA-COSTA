@@ -166,10 +166,14 @@ export function renderVentasView(container, state, uiState) {
           </div>
 
           <div class="form-row-2">
-            <label class="field">
-              <span>Tasa BCV del día (Bs. / $)</span>
-              <input type="number" id="sale-tasa-bcv" min="0.01" step="0.01" inputmode="decimal" value="${tasaActual}" required />
-            </label>
+            <div class="field">
+              <div class="field-head-inline">
+                <span>Tasa BCV del día (Bs. / $)</span>
+                <button type="button" class="btn btn-secondary btn-xs" id="btn-sale-refresh-bcv" title="Consultar tasa oficial BCV hoy">🔄 BCV</button>
+              </div>
+              <input type="number" id="sale-tasa-bcv" min="0.01" step="any" inputmode="decimal" value="${tasaActual}" required />
+              ${settings.tasaBCVUpdatedAt ? `<small class="muted">Última BCV (${escapeHtml(settings.tasaBCVSource || 'BCV')}): ${escapeHtml(settings.tasaBCVUpdatedAt)}</small>` : ''}
+            </div>
             <label class="field">
               <span>Nota / Detalle (opcional)</span>
               <input type="text" id="sale-notas" placeholder="Ej: Entregado en tienda, pago móvil BCV" value="${escapeHtml(uiState.saleNotas || '')}" />
@@ -440,6 +444,20 @@ export function renderVentasView(container, state, uiState) {
     uiState.saleTasaEdited = true;
     uiState.saleTasaBCV = Math.max(0, Number(e.target.value) || 0);
     updateSaleLiveUI();
+  });
+
+  container.querySelector('#btn-sale-refresh-bcv')?.addEventListener('click', async () => {
+    const res = await store.refreshBcvRate({ force: true, silent: false });
+    if (res.ok) {
+      uiState.saleTasaEdited = false;
+      uiState.saleTasaBCV = res.rate;
+      const inp = container.querySelector('#sale-tasa-bcv');
+      if (inp) inp.value = res.rate;
+      updateSaleLiveUI();
+      showToast(`Tasa BCV actualizada: Bs. ${res.rate.toFixed(2)}`);
+    } else {
+      showToast(res.error || 'No se pudo consultar la tasa BCV', 'warning');
+    }
   });
 
   container.querySelector('#form-venta')?.addEventListener('submit', async (e) => {
@@ -765,7 +783,10 @@ export function renderFinanzasView(container, state, uiState) {
           <span>Separador / cartón ${be.usaPromedioRealSeparador ? `(prom. ${be.separadorComprasCount} comp.)` : '(base)'}</span>
           <strong>${formatMoney(be.costoSeparadorPorCarton, settings)}</strong>
         </div>
-        <div class="cost-pill"><span>Fijos diarios</span><strong>${formatMoney(be.fijosOperativosDiarios, settings)}</strong></div>
+        <div class="cost-pill">
+          <span>Mano de obra/día ${be.usaManoObraReal ? `(real 30d: ${formatMoney(be.manoObra30d, settings)})` : '(tarifa fija)'}</span>
+          <strong>${formatMoney(be.manoObraDiaria, settings)}</strong>
+        </div>
         <div class="cost-pill"><span>Deprec. + Amort./día</span><strong>${formatMoney(be.depreciacionDiaria + be.amortizacionLoteDiaria, settings)}</strong></div>
       </div>
 
@@ -788,57 +809,82 @@ export function renderFinanzasView(container, state, uiState) {
 
       <hr class="divider" />
 
-      <form id="form-estructura-costos">
+      <form id="form-estructura-costos" novalidate>
         <h4>⚙️ Configurar Estructura de Costos y Depreciación</h4>
+        <div class="sync-info-box mt-xs mb-sm">
+          <div>
+            <strong>Mano de obra contabilizada en Insumos (últimos 30 días):</strong>
+            ${formatMoney(be.manoObra30d, settings)} (${be.manoObraCount30d} registro(s)) ·
+            <strong>Fija configurada:</strong> ${formatMoney(be.manoObraConfig, settings)}/mes
+          </div>
+          ${be.usaPromedioRealAlimento || be.usaPromedioRealSeparador ? `
+            <div class="small muted">
+              ℹ️ Alimento y/o Separadores promedian automáticamente tus compras reales registradas en Insumos.
+            </div>
+          ` : ''}
+        </div>
+
+        <label class="field">
+          <span>Origen de Mano de Obra en Contabilidad y Equilibrio</span>
+          <select id="ec-mo-modo">
+            <option value="auto" ${(ec.manoObraModo || 'auto') === 'auto' ? 'selected' : ''}>
+              🔄 Automática desde Insumos si hay registros (30d: ${formatMoney(be.manoObra30d, settings)})
+            </option>
+            <option value="fijo" ${ec.manoObraModo === 'fijo' ? 'selected' : ''}>
+              📌 Usar tarifa fija manual de abajo (${formatMoney(ec.manoObraMensual ?? 0, settings)}/mes)
+            </option>
+          </select>
+        </label>
+
         <div class="form-row-3 mt-xs">
           <label class="field">
             <span>Sacos alimento / semana</span>
-            <input type="number" step="0.1" id="ec-sacos" value="${ec.sacosPorSemana ?? 3.5}" />
+            <input type="number" step="any" min="0" inputmode="decimal" id="ec-sacos" value="${ec.sacosPorSemana ?? 3.5}" />
           </label>
           <label class="field">
             <span>Precio por saco</span>
-            <input type="number" step="any" id="ec-precio-saco" value="${ec.precioSaco ?? 0}" />
+            <input type="number" step="any" min="0" inputmode="decimal" id="ec-precio-saco" value="${ec.precioSaco ?? 0}" />
           </label>
           <label class="field">
             <span>Separador / cartón (Var.)</span>
-            <input type="number" step="any" id="ec-separador" value="${ec.costoSeparadorPorCarton ?? 0}" />
+            <input type="number" step="any" min="0" inputmode="decimal" id="ec-separador" value="${ec.costoSeparadorPorCarton ?? 0}" />
           </label>
         </div>
 
         <div class="form-row-2">
           <label class="field">
-            <span>Mano de obra mensual (Fijo)</span>
-            <input type="number" step="any" id="ec-mo" value="${ec.manoObraMensual ?? 0}" />
+            <span>Mano de obra mensual (Tarifa Fija)</span>
+            <input type="number" step="any" min="0" inputmode="decimal" id="ec-mo" value="${ec.manoObraMensual ?? 0}" />
           </label>
           <label class="field">
             <span>Gastos operativos mensuales (Luz, agua, etc.)</span>
-            <input type="number" step="any" id="ec-op" value="${ec.gastosOperativosMensuales ?? 0}" />
+            <input type="number" step="any" min="0" inputmode="decimal" id="ec-op" value="${ec.gastosOperativosMensuales ?? 0}" />
           </label>
         </div>
 
         <div class="form-row-2">
           <label class="field">
             <span>Valor infraestructura y equipos</span>
-            <input type="number" step="any" id="ec-infra" value="${ec.valorInfraestructura ?? 0}" />
+            <input type="number" step="any" min="0" inputmode="decimal" id="ec-infra" value="${ec.valorInfraestructura ?? 0}" />
           </label>
           <label class="field">
             <span>Vida útil infraestructura (meses)</span>
-            <input type="number" min="1" step="1" id="ec-infra-meses" value="${ec.vidaUtilInfraMeses ?? 60}" />
+            <input type="number" min="1" step="1" inputmode="numeric" id="ec-infra-meses" value="${ec.vidaUtilInfraMeses ?? 60}" />
           </label>
         </div>
 
         <div class="form-row-3">
           <label class="field">
-            <span>Costo lote aves (220 aves)</span>
-            <input type="number" step="any" id="ec-lote" value="${ec.costoLoteAves ?? 0}" />
+            <span>Costo lote aves</span>
+            <input type="number" step="any" min="0" inputmode="decimal" id="ec-lote" value="${ec.costoLoteAves ?? 0}" />
           </label>
           <label class="field">
             <span>Valor descarte/rescate lote</span>
-            <input type="number" step="any" id="ec-rescate" value="${ec.valorRescateLote ?? 0}" />
+            <input type="number" step="any" min="0" inputmode="decimal" id="ec-rescate" value="${ec.valorRescateLote ?? 0}" />
           </label>
           <label class="field">
             <span>Ciclo productivo (meses)</span>
-            <input type="number" min="1" step="1" id="ec-ciclo" value="${ec.cicloLoteMeses ?? 16}" />
+            <input type="number" min="1" step="1" inputmode="numeric" id="ec-ciclo" value="${ec.cicloLoteMeses ?? 16}" />
           </label>
         </div>
 
@@ -882,23 +928,36 @@ export function renderFinanzasView(container, state, uiState) {
 
   container.querySelector('#form-estructura-costos')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const parseNum = (sel, fallback = 0) => {
+      const raw = String(container.querySelector(sel)?.value ?? '').replace(',', '.').trim();
+      const val = Number(raw);
+      return Number.isFinite(val) && val >= 0 ? val : fallback;
+    };
+
+    const latestSettings = store.getSnapshot().settings;
+    const latestEc = latestSettings.estructuraCostos || {};
+    const manoObraModo = container.querySelector('#ec-mo-modo')?.value === 'fijo' ? 'fijo' : 'auto';
     const updated = {
-      ...settings,
+      ...latestSettings,
       estructuraCostos: {
-        ...ec,
-        sacosPorSemana: Number(container.querySelector('#ec-sacos').value) || 0,
-        precioSaco: Number(container.querySelector('#ec-precio-saco').value) || 0,
-        costoSeparadorPorCarton: Number(container.querySelector('#ec-separador').value) || 0,
-        manoObraMensual: Number(container.querySelector('#ec-mo').value) || 0,
-        gastosOperativosMensuales: Number(container.querySelector('#ec-op').value) || 0,
-        valorInfraestructura: Number(container.querySelector('#ec-infra').value) || 0,
-        vidaUtilInfraMeses: Math.max(1, Number(container.querySelector('#ec-infra-meses').value) || 60),
-        costoLoteAves: Number(container.querySelector('#ec-lote').value) || 0,
-        valorRescateLote: Number(container.querySelector('#ec-rescate').value) || 0,
-        cicloLoteMeses: Math.max(1, Number(container.querySelector('#ec-ciclo').value) || 16)
+        ...latestEc,
+        manoObraModo,
+        sacosPorSemana: parseNum('#ec-sacos', 3.5),
+        precioSaco: parseNum('#ec-precio-saco', 0),
+        costoSeparadorPorCarton: parseNum('#ec-separador', 0),
+        manoObraMensual: parseNum('#ec-mo', 0),
+        gastosOperativosMensuales: parseNum('#ec-op', 0),
+        valorInfraestructura: parseNum('#ec-infra', 0),
+        vidaUtilInfraMeses: Math.max(1, Math.round(parseNum('#ec-infra-meses', 60) || 60)),
+        costoLoteAves: parseNum('#ec-lote', 0),
+        valorRescateLote: parseNum('#ec-rescate', 0),
+        cicloLoteMeses: Math.max(1, Math.round(parseNum('#ec-ciclo', 16) || 16))
       }
     };
-    await store.saveSettings(updated);
-    showToast('Estructura de costos y punto de equilibrio actualizados');
+    await store.saveSettings(updated, {
+      immediate: true,
+      auditSummary: `Actualizó costos fijos y equilibrio (M.O.: $${updated.estructuraCostos.manoObraMensual}, Modo: ${manoObraModo})`
+    });
+    showToast('Estructura de costos guardada y sincronizada');
   });
 }

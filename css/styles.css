@@ -919,13 +919,15 @@ input:focus, select:focus {
   border-top: 1px solid var(--border);
   display: flex;
   justify-content: space-around;
-  padding: 6px 6px;
+  overflow-x: auto;
+  padding: 6px 4px;
   padding-bottom: max(6px, env(safe-area-inset-bottom));
   box-shadow: 0 -4px 18px rgba(28, 25, 23, 0.07);
 }
 
 .nav-tab {
   flex: 1;
+  min-width: 54px;
   max-width: 120px;
   border: none;
   background: transparent;
@@ -939,8 +941,8 @@ input:focus, select:focus {
   cursor: pointer;
 }
 
-.nav-icon { font-size: 1.28rem; line-height: 1.1; }
-.nav-label { font-size: 0.72rem; font-weight: 700; }
+.nav-icon { font-size: 1.24rem; line-height: 1.1; }
+.nav-label { font-size: 0.68rem; font-weight: 700; white-space: nowrap; }
 
 .nav-tab.active {
   color: var(--primary);
@@ -1171,3 +1173,93 @@ input[type="password"] {
   color: var(--text);
   font-family: inherit;
 }
+
+/* Visual Statistics & Charts */
+.stats-donut-layout {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+  align-items: center;
+}
+
+@media (min-width: 600px) {
+  .stats-donut-layout { grid-template-columns: 180px 1fr; }
+}
+
+.stats-donut-box {
+  display: flex;
+  justify-content: center;
+}
+
+.stats-donut-svg {
+  width: 164px;
+  height: 164px;
+}
+
+.donut-center-val {
+  font-size: 20px;
+  font-weight: 900;
+  fill: var(--text);
+}
+
+.donut-center-sub {
+  font-size: 11px;
+  font-weight: 700;
+  fill: var(--text-muted);
+}
+
+.stats-legend-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.stats-bar-item, .stats-bar-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.stats-bar-card {
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: #FFFEFC;
+}
+
+.stats-highlight {
+  border-color: #6EE7B7;
+  background: #ECFDF5;
+}
+
+.stats-bar-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.88rem;
+}
+
+.stats-bar-track {
+  height: 10px;
+  background: var(--surface-alt);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.stats-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.35s ease;
+}
+
+.stats-color-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  margin-right: 4px;
+}
+
+.mb-xs { margin-bottom: 6px; }
