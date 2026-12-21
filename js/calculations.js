@@ -429,6 +429,15 @@ export function getWeekBounds(dateStr) {
 }
 
 export function getPeriodBounds(periodType, anchorDateStr) {
+  if (periodType === 'todo') {
+    return {
+      key: 'todo',
+      start: '0000-01-01',
+      end: '9999-12-31',
+      label: 'Todo el histórico acumulado'
+    };
+  }
+
   const d = parseISODate(anchorDateStr);
   const y = d.getFullYear();
   const m = d.getMonth();
@@ -474,6 +483,7 @@ export function getPeriodBounds(periodType, anchorDateStr) {
 }
 
 export function shiftPeriodAnchor(periodType, anchorDateStr, delta) {
+  if (periodType === 'todo') return anchorDateStr;
   const d = parseISODate(anchorDateStr);
   if (periodType === 'semana') {
     d.setDate(d.getDate() + delta * 7);
@@ -618,24 +628,30 @@ export function calculateWeeklyTraceability(state) {
 /**
  * Flujo de Caja y Rentabilidad (Semanal / Quincenal / Mensual)
  */
-export function calculateCashFlow(state, periodType = 'semana', anchorDateStr = getTodayISO()) {
+export function calculateCashFlow(state, periodType = 'mes', anchorDateStr = getTodayISO()) {
   const { sales = [], expenses = [], clients = [] } = state;
   const period = getPeriodBounds(periodType, anchorDateStr);
+  const matchesPeriod = (dateStr) => (
+    periodType === 'todo' ? true : inRange(dateStr, period.start, period.end)
+  );
 
   const ventasCobradasPeriodo = sales.filter(
-    (s) => s.estado === 'Pagado' && inRange(s.fechaCobro || s.fecha, period.start, period.end)
+    (s) => s.estado === 'Pagado' && matchesPeriod(s.fechaCobro || s.fecha)
   );
   const totalCobrado = ventasCobradasPeriodo.reduce((sum, s) => sum + (Number(s.totalVenta) || 0), 0);
+  const totalCobradoHistorico = sales
+    .filter((s) => s.estado === 'Pagado')
+    .reduce((sum, s) => sum + (Number(s.totalVenta) || 0), 0);
 
   const ventasPendientesPeriodo = sales.filter(
-    (s) => s.estado !== 'Pagado' && inRange(s.fecha, period.start, period.end)
+    (s) => s.estado !== 'Pagado' && matchesPeriod(s.fecha)
   );
   const porCobrarPeriodo = ventasPendientesPeriodo.reduce((sum, s) => sum + (Number(s.totalVenta) || 0), 0);
 
   // Deuda total activa (lo que me deben hoy)
   const { deudores, totalPorCobrar } = calculateClientBalances(clients, sales);
 
-  const gastosPeriodo = expenses.filter((e) => inRange(e.fecha, period.start, period.end));
+  const gastosPeriodo = expenses.filter((e) => matchesPeriod(e.fecha));
   const inversionPorCategoria = {
     Alimento: 0,
     Separadores: 0,
@@ -651,6 +667,23 @@ export function calculateCashFlow(state, periodType = 'semana', anchorDateStr = 
       inversionPorCategoria[g.categoria] += monto;
     } else {
       inversionPorCategoria.Otros += monto;
+    }
+  }
+
+  const inversionHistoricaPorCategoria = {
+    Alimento: 0,
+    Separadores: 0,
+    'Mano de obra': 0,
+    Otros: 0
+  };
+  let totalInvertidoHistorico = 0;
+  for (const g of expenses) {
+    const monto = Number(g.total) || 0;
+    totalInvertidoHistorico += monto;
+    if (Object.prototype.hasOwnProperty.call(inversionHistoricaPorCategoria, g.categoria)) {
+      inversionHistoricaPorCategoria[g.categoria] += monto;
+    } else {
+      inversionHistoricaPorCategoria.Otros += monto;
     }
   }
 
@@ -680,12 +713,15 @@ export function calculateCashFlow(state, periodType = 'semana', anchorDateStr = 
   return {
     period,
     totalCobrado,
+    totalCobradoHistorico,
     ventasCobradasCount: ventasCobradasPeriodo.length,
     totalPorCobrarGlobal: totalPorCobrar,
     porCobrarPeriodo,
     deudores,
     inversionPorCategoria,
     totalInvertido,
+    inversionHistoricaPorCategoria,
+    totalInvertidoHistorico,
     utilidadNetaReal,
     margenNeto,
     movimientos
@@ -719,18 +755,26 @@ export function calculateBreakEven(state) {
   let manoObra30d = 0;
   let manoObraCount30d = 0;
   let manoObraTotalHistorico = 0;
+  let otros30d = 0;
+  let otrosCount30d = 0;
   for (const exp of expenses) {
+    const m = Number(exp?.total) || 0;
     if (exp?.categoria === 'Mano de obra') {
-      const m = Number(exp.total) || 0;
       manoObraTotalHistorico += m;
       if (!exp.fecha || exp.fecha >= cutoff30ISO) {
         manoObra30d += m;
         manoObraCount30d += 1;
       }
+    } else if (exp?.categoria !== 'Alimento' && exp?.categoria !== 'Separadores') {
+      if (!exp.fecha || exp.fecha >= cutoff30ISO) {
+        otros30d += m;
+        otrosCount30d += 1;
+      }
     }
   }
   const usaManoObraReal = manoObraModo !== 'fijo' && manoObra30d > 0;
   const manoObraMensual = usaManoObraReal ? manoObra30d : manoObraConfig;
+  const otrosRealesMensuales = manoObraModo !== 'fijo' ? otros30d : 0;
 
   const valorInfra = Number(ec.valorInfraestructura) || 0;
   const vidaUtilInfraMeses = Math.max(1, Number(ec.vidaUtilInfraMeses) || 60);
@@ -746,7 +790,7 @@ export function calculateBreakEven(state) {
   const alimentoDiario = (sacosPorSemana * precioSaco) / 7;
   const alimentoMensual = alimentoDiario * 30;
 
-  const fijosOperativosMensuales = manoObraMensual + gastosOperativosMensuales;
+  const fijosOperativosMensuales = manoObraMensual + gastosOperativosMensuales + otrosRealesMensuales;
   const fijosOperativosDiarios = fijosOperativosMensuales / 30;
 
   const totalCostosFijosYAlimentoDiario =
@@ -838,6 +882,9 @@ export function calculateBreakEven(state) {
     manoObra30d,
     manoObraCount30d,
     manoObraTotalHistorico,
+    otros30d,
+    otrosCount30d,
+    otrosRealesMensuales,
     usaManoObraReal,
     manoObraDiaria: manoObraMensual / 30,
     depreciacionDiaria,

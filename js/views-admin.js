@@ -602,7 +602,7 @@ export function renderFinanzasView(container, state, uiState) {
   const ec = settings.estructuraCostos || {};
   const todayISO = getTodayISO();
 
-  if (!uiState.finPeriodType) uiState.finPeriodType = 'semana'; // 'semana' | 'quincena' | 'mes'
+  if (!uiState.finPeriodType) uiState.finPeriodType = 'mes'; // 'semana' | 'quincena' | 'mes' | 'todo'
   if (!uiState.finAnchorDate) uiState.finAnchorDate = todayISO;
 
   const cf = calculateCashFlow(state, uiState.finPeriodType, uiState.finAnchorDate);
@@ -622,7 +622,7 @@ export function renderFinanzasView(container, state, uiState) {
         </div>
       </div>
 
-      <div class="segmented-pills three-cols">
+      <div class="segmented-pills four-cols">
         <button type="button" class="seg-btn ${uiState.finPeriodType === 'semana' ? 'active' : ''}" data-period-type="semana">
           <strong>Semana</strong>
         </button>
@@ -632,19 +632,27 @@ export function renderFinanzasView(container, state, uiState) {
         <button type="button" class="seg-btn ${uiState.finPeriodType === 'mes' ? 'active' : ''}" data-period-type="mes">
           <strong>Mes</strong>
         </button>
+        <button type="button" class="seg-btn ${uiState.finPeriodType === 'todo' ? 'active' : ''}" data-period-type="todo">
+          <strong>Todo</strong>
+        </button>
       </div>
 
-      <div class="period-nav mt-sm">
-        <button type="button" class="btn btn-secondary btn-sm" id="btn-period-prev">← Anterior</button>
-        <button type="button" class="btn btn-secondary btn-sm" id="btn-period-today">Hoy</button>
-        <button type="button" class="btn btn-secondary btn-sm" id="btn-period-next">Siguiente →</button>
-      </div>
+      ${uiState.finPeriodType !== 'todo' ? `
+        <div class="period-nav mt-sm">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-period-prev">← Anterior</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-period-today">Hoy</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-period-next">Siguiente →</button>
+        </div>
+      ` : ''}
 
       <div class="finance-kpi-grid mt-sm">
         <div class="fin-card fin-green">
           <span class="fin-label">💵 Cuánto he cobrado</span>
           <strong class="fin-value">${formatMoney(cf.totalCobrado, settings)}</strong>
-          <small>${settings.tasaBCV ? `${formatBs(cf.totalCobrado, settings.tasaBCV)} · ` : ''}${cf.ventasCobradasCount} cobro(s) recibido(s)</small>
+          <small>${settings.tasaBCV ? `${formatBs(cf.totalCobrado, settings.tasaBCV)} · ` : ''}${cf.ventasCobradasCount} cobro(s) en período</small>
+          ${uiState.finPeriodType !== 'todo' && cf.totalCobradoHistorico > cf.totalCobrado ? `
+            <small class="muted">Acumulado histórico: <strong>${formatMoney(cf.totalCobradoHistorico, settings)}</strong></small>
+          ` : ''}
         </div>
 
         <div class="fin-card fin-amber">
@@ -662,6 +670,12 @@ export function renderFinanzasView(container, state, uiState) {
             M.O.: ${formatMoney(cf.inversionPorCategoria['Mano de obra'], settings)} ·
             Otros: ${formatMoney(cf.inversionPorCategoria.Otros, settings)}
           </small>
+          ${uiState.finPeriodType !== 'todo' && cf.totalInvertidoHistorico > cf.totalInvertido ? `
+            <small class="muted">
+              Histórico total: <strong>${formatMoney(cf.totalInvertidoHistorico, settings)}</strong>
+              (M.O.: ${formatMoney(cf.inversionHistoricaPorCategoria['Mano de obra'], settings)} · Otros: ${formatMoney(cf.inversionHistoricaPorCategoria.Otros, settings)})
+            </small>
+          ` : ''}
         </div>
 
         <div class="fin-card ${cf.utilidadNetaReal >= 0 ? 'fin-net-pos' : 'fin-net-neg'}">
@@ -813,9 +827,9 @@ export function renderFinanzasView(container, state, uiState) {
         <h4>⚙️ Configurar Estructura de Costos y Depreciación</h4>
         <div class="sync-info-box mt-xs mb-sm">
           <div>
-            <strong>Mano de obra contabilizada en Insumos (últimos 30 días):</strong>
-            ${formatMoney(be.manoObra30d, settings)} (${be.manoObraCount30d} registro(s)) ·
-            <strong>Fija configurada:</strong> ${formatMoney(be.manoObraConfig, settings)}/mes
+            <strong>Mano de obra en Insumos (30d):</strong> ${formatMoney(be.manoObra30d, settings)} (${be.manoObraCount30d} reg.) ·
+            <strong>Otros gastos (30d):</strong> ${formatMoney(be.otros30d, settings)} (${be.otrosCount30d} reg.) ·
+            <strong>Fija config.:</strong> ${formatMoney(be.manoObraConfig, settings)}/mes
           </div>
           ${be.usaPromedioRealAlimento || be.usaPromedioRealSeparador ? `
             <div class="small muted">
@@ -825,13 +839,13 @@ export function renderFinanzasView(container, state, uiState) {
         </div>
 
         <label class="field">
-          <span>Origen de Mano de Obra en Contabilidad y Equilibrio</span>
+          <span>Origen de Mano de Obra y Otros Gastos en Equilibrio</span>
           <select id="ec-mo-modo">
             <option value="auto" ${(ec.manoObraModo || 'auto') === 'auto' ? 'selected' : ''}>
-              🔄 Automática desde Insumos si hay registros (30d: ${formatMoney(be.manoObra30d, settings)})
+              🔄 Automática desde Insumos si hay registros (M.O.: ${formatMoney(be.manoObra30d, settings)} · Otros: ${formatMoney(be.otros30d, settings)})
             </option>
             <option value="fijo" ${ec.manoObraModo === 'fijo' ? 'selected' : ''}>
-              📌 Usar tarifa fija manual de abajo (${formatMoney(ec.manoObraMensual ?? 0, settings)}/mes)
+              📌 Usar solo tarifas fijas manuales de abajo (${formatMoney(ec.manoObraMensual ?? 0, settings)}/mes)
             </option>
           </select>
         </label>
