@@ -148,6 +148,12 @@ export const DEFAULT_SETTINGS = {
     passwordSalt: null,
     passwordHash: null,
     updatedAt: null
+  },
+  pagoMovil: {
+    activo: true,
+    banco: '0114 - Banco del Caribe',
+    cedula: '24201758',
+    telefono: '04145586243'
   }
 };
 
@@ -192,6 +198,14 @@ function mergeSettings(incoming) {
       ? base.estructuraCostos
       : { ...base.estructuraCostos, ...(incoming.estructuraCostos || {}) },
     security: { ...base.security, ...(incoming.security || {}) },
+    pagoMovil: incoming.pagoMovil && typeof incoming.pagoMovil === 'object'
+      ? {
+          activo: incoming.pagoMovil.activo !== false,
+          banco: incoming.pagoMovil.banco !== undefined ? String(incoming.pagoMovil.banco) : base.pagoMovil.banco,
+          cedula: incoming.pagoMovil.cedula !== undefined ? String(incoming.pagoMovil.cedula) : base.pagoMovil.cedula,
+          telefono: incoming.pagoMovil.telefono !== undefined ? String(incoming.pagoMovil.telefono) : base.pagoMovil.telefono
+        }
+      : { ...base.pagoMovil },
     galpones: Array.isArray(incoming.galpones) && incoming.galpones.length > 0
       ? incoming.galpones
       : base.galpones

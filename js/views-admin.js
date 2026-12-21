@@ -53,10 +53,39 @@ function buildCatalogOrderUrl(client = null) {
   return url.toString();
 }
 
+function getActivePagoMovil(settings) {
+  const pm = settings?.pagoMovil;
+  if (!pm || pm.activo === false) return null;
+  const banco = String(pm.banco || '').trim();
+  const cedula = String(pm.cedula || '').trim();
+  const telefono = String(pm.telefono || '').trim();
+  if (!banco && !cedula && !telefono) return null;
+  return { banco, cedula, telefono };
+}
+
+function formatPagoMovilLines(settings) {
+  const pm = getActivePagoMovil(settings);
+  if (!pm) return [];
+  const lines = ['', `💳 *Datos Pago Móvil:*`];
+  if (pm.banco) lines.push(`• Banco: ${pm.banco}`);
+  if (pm.cedula) lines.push(`• Cédula: ${pm.cedula}`);
+  if (pm.telefono) lines.push(`• Teléfono: ${pm.telefono}`);
+  return lines;
+}
+
+function formatPagoMovilCopyText(settings) {
+  const pm = getActivePagoMovil(settings);
+  if (!pm) return '';
+  return [
+    pm.banco ? `Banco: ${pm.banco}` : '',
+    pm.cedula ? `Cédula: ${pm.cedula}` : '',
+    pm.telefono ? `Teléfono: ${pm.telefono}` : ''
+  ].filter(Boolean).join('\n');
+}
+
 function buildCatalogWhatsAppMessage(state, client = null) {
   const { settings } = state;
   const inv = calculateInventory(state);
-  const tasa = Number(settings?.tasaBCV) || 0;
   const orderLink = buildCatalogOrderUrl(client);
   const saludo = client?.nombre ? `Hola ${client.nombre},` : '¡Hola!';
 
@@ -65,14 +94,14 @@ function buildCatalogWhatsAppMessage(state, client = null) {
     const pCart = Number(settings?.precios?.[t]?.carton) || 0;
     const pCaja = Number(settings?.precios?.[t]?.caja) || 0;
     if (disp <= 0) return `• Tipo ${t}: Agotado temporalmente`;
-    const bs = tasa > 0 ? ` (${formatBs(pCart, tasa)})` : '';
-    return `• *Tipo ${t}*: ${formatNumber(disp, 1)} cart. disp. → ${formatMoney(pCart, settings)}/cart.${bs} | ${formatMoney(pCaja, settings)}/caja`;
+    return `• *Tipo ${t}*: ${formatNumber(disp, 1)} cart. disp. → ${formatMoney(pCart, settings)}/cart. | ${formatMoney(pCaja, settings)}/caja`;
   });
 
   return [
     `🥚 *${settings?.nombreGranja || 'Granja Avícola La Costa'}*`,
     `${saludo} te comparto nuestra disponibilidad de huevos frescos hoy:`,
     ...lines,
+    ...formatPagoMovilLines(settings),
     ``,
     `📲 *Haz tu pedido directo desde este enlace y nos llega al instante:*`,
     orderLink
@@ -81,25 +110,23 @@ function buildCatalogWhatsAppMessage(state, client = null) {
 
 function buildSaleWhatsAppMessage(sale, settings) {
   const nombre = sale.clienteNombre || 'Cliente';
-  const tasa = Number(sale.tasaBCV) || Number(settings?.tasaBCV) || 0;
-  const bsTxt = tasa > 0 ? ` (${formatBs(sale.totalVenta, tasa)})` : '';
   const statusLine = sale.estado === 'Pagado'
     ? `Estado: Pagado ✅${sale.fechaCobro ? ` el ${formatShortDateES(sale.fechaCobro)}` : ''}`
     : `Estado: Pendiente por pagar ⏳`;
+  const pmLines = sale.estado === 'Pagado' ? [] : formatPagoMovilLines(settings);
   return [
     `🥚 *${settings?.nombreGranja || 'Granja Avícola La Costa'}*`,
     `Hola ${nombre}, te comparto el detalle de tu pedido:`,
     `• Fecha: ${formatShortDateES(sale.fecha)}`,
     `• Producto: ${sale.cantidad} ${sale.unidad}(s) Huevo Tipo ${sale.tipoHuevo} (${formatNumber(sale.totalCartones, 1)} cart.)`,
-    `• Total: ${formatMoney(sale.totalVenta, settings)}${bsTxt}`,
+    `• Total: *${formatMoney(sale.totalVenta, settings)}*`,
     `• ${statusLine}`,
+    ...pmLines,
     `¡Gracias por tu compra!`
   ].join('\n');
 }
 
 function buildDebtorWhatsAppMessage(debtor, settings) {
-  const tasa = Number(settings?.tasaBCV) || 0;
-  const bsTxt = tasa > 0 ? ` (${formatBs(debtor.saldoPendiente, tasa)})` : '';
   const pendingLines = (debtor.ventas || [])
     .filter((v) => v.estado !== 'Pagado')
     .slice(0, 6)
@@ -108,7 +135,8 @@ function buildDebtorWhatsAppMessage(debtor, settings) {
     `🥚 *${settings?.nombreGranja || 'Granja Avícola La Costa'}*`,
     `Hola ${debtor.nombre}, te enviamos tu estado de cuenta:`,
     ...pendingLines,
-    `*Saldo total pendiente: ${formatMoney(debtor.saldoPendiente, settings)}*${bsTxt}`,
+    `*Saldo total pendiente: ${formatMoney(debtor.saldoPendiente, settings)}*`,
+    ...formatPagoMovilLines(settings),
     `Quedamos atentos. ¡Muchas gracias!`
   ].join('\n');
 }
@@ -251,7 +279,6 @@ export function renderVentasView(container, state, uiState) {
                 <div class="list-sub">
                   ${(ord.items || []).map((it) => `<strong>${it.cantidad} ${it.unidad}(s) Tipo ${escapeHtml(it.tipoHuevo)}</strong>`).join(' + ')}
                   · <strong>${formatMoney(ord.totalVenta, settings)}</strong>
-                  ${ord.tasaBCV ? ` <span class="muted">(${formatBs(ord.totalVenta, ord.tasaBCV)})</span>` : ''}
                 </div>
                 ${ord.notas ? `<div class="list-note">📝 ${escapeHtml(ord.notas)}</div>` : ''}
                 <div class="order-actions">
@@ -341,20 +368,10 @@ export function renderVentasView(container, state, uiState) {
             </label>
           </div>
 
-          <div class="form-row-2">
-            <div class="field">
-              <div class="field-head-inline">
-                <span>Tasa BCV del día (Bs. / $)</span>
-                <button type="button" class="btn btn-secondary btn-xs" id="btn-sale-refresh-bcv" title="Consultar tasa oficial BCV hoy">🔄 BCV</button>
-              </div>
-              <input type="number" id="sale-tasa-bcv" min="0.01" step="any" inputmode="decimal" value="${tasaActual}" required />
-              ${settings.tasaBCVUpdatedAt ? `<small class="muted">Última BCV (${escapeHtml(settings.tasaBCVSource || 'BCV')}): ${escapeHtml(settings.tasaBCVUpdatedAt)}</small>` : ''}
-            </div>
-            <label class="field">
-              <span>Nota / Detalle (opcional)</span>
-              <input type="text" id="sale-notas" placeholder="Ej: Entregado en tienda, pago móvil BCV" value="${escapeHtml(uiState.saleNotas || '')}" />
-            </label>
-          </div>
+          <label class="field">
+            <span>Nota / Detalle (opcional)</span>
+            <input type="text" id="sale-notas" placeholder="Ej: Entregado en tienda, pago móvil" value="${escapeHtml(uiState.saleNotas || '')}" />
+          </label>
 
           <div class="stock-guard ${stockRestanteCartones < 0 ? 'guard-warn' : 'guard-ok'}" id="sale-stock-guard">
             <div>
@@ -366,7 +383,6 @@ export function renderVentasView(container, state, uiState) {
             <div class="text-right">
               <span class="small muted">Total Venta</span>
               <div class="total-big" id="sale-total-display">${formatMoney(totalVentaCalc, settings)}</div>
-              <div class="small muted" id="sale-total-bs-display">${formatBs(totalVentaCalc, tasaActual)}</div>
             </div>
           </div>
 
@@ -391,7 +407,24 @@ export function renderVentasView(container, state, uiState) {
       <section class="card">
         <div class="card-head">
           <h3>💰 Control de Ventas y Cobros</h3>
+          ${getActivePagoMovil(settings) ? `
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-pagomovil-ventas">💳 Copiar Pago Móvil</button>
+          ` : ''}
         </div>
+        ${(() => {
+          const pm = getActivePagoMovil(settings);
+          if (!pm) return '';
+          return `
+            <div class="sync-info-box mb-sm">
+              <div>
+                <strong>💳 Cuenta Pago Móvil:</strong>
+                ${pm.banco ? ` ${escapeHtml(pm.banco)}` : ''}
+                ${pm.cedula ? ` · C.I. ${escapeHtml(pm.cedula)}` : ''}
+                ${pm.telefono ? ` · 📱 ${escapeHtml(pm.telefono)}` : ''}
+              </div>
+            </div>
+          `;
+        })()}
 
         <div class="filter-bar">
           <div class="segmented-pills three-cols">
@@ -423,7 +456,6 @@ export function renderVentasView(container, state, uiState) {
                   </div>
                   <div class="list-sub">
                     ${formatShortDateES(s.fecha)} · <strong>${s.cantidad} ${s.unidad}(s)</strong> Tipo ${s.tipoHuevo} (${formatNumber(s.totalCartones, 1)} cart.) · <strong>${formatMoney(s.totalVenta, settings)}</strong>
-                    ${s.tasaBCV ? `<br><small class="muted">${formatBs(s.totalVenta, s.tasaBCV)} · Dólar BCV: ${formatNumber(s.tasaBCV, 2)}</small>` : ''}
                   </div>
                   ${s.estado === 'Pagado' && s.fechaCobro ? `<div class="list-note text-green">Cobrado el ${formatShortDateES(s.fechaCobro)}</div>` : ''}
                   ${s.notas ? `<div class="list-note">📝 ${escapeHtml(s.notas)}</div>` : ''}
@@ -772,15 +804,23 @@ export function renderVentasView(container, state, uiState) {
     });
   });
 
+  container.querySelector('#btn-copy-pagomovil-ventas')?.addEventListener('click', async () => {
+    const text = formatPagoMovilCopyText(store.getSnapshot().settings);
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast('Datos de Pago Móvil copiados');
+    } catch {
+      showToast(text, 'info');
+    }
+  });
+
   const updateSaleLiveUI = () => {
     const qty = Number(uiState.saleCantidad) || 0;
     const price = Number(uiState.salePrecioManual) || 0;
-    const tasa = Number(uiState.saleTasaBCV) || defaultBcv;
     const totalUsd = qty * price;
     const totalEl = container.querySelector('#sale-total-display');
-    const bsEl = container.querySelector('#sale-total-bs-display');
     if (totalEl) totalEl.textContent = formatMoney(totalUsd, settings);
-    if (bsEl) bsEl.textContent = formatBs(totalUsd, tasa);
     const cartSold = uiState.saleUnidad === 'caja' ? qty * eq.cartonesPorCaja : qty;
     const rem = Math.round((stockTipoCartones - cartSold) * 100) / 100;
     const remEl = container.querySelector('#guard-rem');

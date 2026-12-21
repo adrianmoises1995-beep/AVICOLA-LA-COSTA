@@ -1,4 +1,30 @@
-import { escapeHtml, formatMoney, formatBs, formatNumber, showToast } from './ui-helpers.js';
+import { escapeHtml, formatMoney, formatNumber, showToast } from './ui-helpers.js';
+
+function getActivePagoMovil(cat) {
+  const pm = cat?.pagoMovil;
+  if (!pm || pm.activo === false) return null;
+  const banco = String(pm.banco || '').trim();
+  const cedula = String(pm.cedula || '').trim();
+  const telefono = String(pm.telefono || '').trim();
+  if (!banco && !cedula && !telefono) return null;
+  return { banco, cedula, telefono };
+}
+
+function renderPagoMovilBox(cat) {
+  const pm = getActivePagoMovil(cat);
+  if (!pm) return '';
+  return `
+    <div class="sync-info-box mt-sm" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+      <div>
+        <strong>💳 Datos para Pago Móvil</strong>
+        ${pm.banco ? `<div class="small">Banco: <strong>${escapeHtml(pm.banco)}</strong></div>` : ''}
+        ${pm.cedula ? `<div class="small">Cédula: <strong>${escapeHtml(pm.cedula)}</strong></div>` : ''}
+        ${pm.telefono ? `<div class="small">Teléfono: <strong>${escapeHtml(pm.telefono)}</strong></div>` : ''}
+      </div>
+      <button type="button" class="btn btn-secondary btn-sm" data-copy-pub-pm>📋 Copiar Pago Móvil</button>
+    </div>
+  `;
+}
 
 const EGG_TYPES = ['Extra', 'A', 'B', 'C'];
 const params = new URLSearchParams(window.location.search);
@@ -96,26 +122,35 @@ function renderCatalog() {
   }
 
   const cat = orderState.catalog;
-  const settingsLike = { moneda: cat.moneda || '$', tasaBCV: cat.tasaBCV || 0 };
+  const settingsLike = { moneda: cat.moneda || '$' };
   if (nameEl) nameEl.textContent = cat.nombreGranja || 'Granja Avícola La Costa';
   if (subEl) {
-    subEl.textContent = cat.tasaBCV
-      ? `Stock en vivo · Tasa BCV: ${formatNumber(cat.tasaBCV, 2)} Bs./$`
-      : 'Disponibilidad en vivo · Haz tu pedido aquí';
+    subEl.textContent = 'Disponibilidad en vivo · Precios en Dólares ($)';
   }
 
   if (orderState.submittedOrder) {
     const ord = orderState.submittedOrder;
+    const pm = getActivePagoMovil(cat);
     const summaryLines = (ord.items || [])
       .map((it) => `• ${it.cantidad} ${it.unidad}(s) Tipo ${it.tipoHuevo}: ${formatMoney(it.subtotal, settingsLike)}`)
       .join('\n');
+    const pmWaLines = pm
+      ? [
+          ``,
+          `💳 *Pago Móvil:*`,
+          pm.banco ? `• Banco: ${pm.banco}` : '',
+          pm.cedula ? `• Cédula: ${pm.cedula}` : '',
+          pm.telefono ? `• Teléfono: ${pm.telefono}` : ''
+        ].filter(Boolean)
+      : [];
     const waText = [
       `🥚 *Pedido #${ord.id.slice(-5).toUpperCase()} — ${cat.nombreGranja || 'Granja Avícola La Costa'}*`,
       `Cliente: ${ord.clienteNombre}`,
       ord.clienteTelefono ? `Tel: ${ord.clienteTelefono}` : '',
       summaryLines,
-      `Total: *${formatMoney(ord.totalVenta, settingsLike)}*${ord.totalBs ? ` (${formatBs(ord.totalVenta, ord.tasaBCV)})` : ''}`,
-      ord.notas ? `Nota: ${ord.notas}` : ''
+      `Total: *${formatMoney(ord.totalVenta, settingsLike)}*`,
+      ord.notas ? `Nota: ${ord.notas}` : '',
+      ...pmWaLines
     ].filter(Boolean).join('\n');
     const waHref = ownerWa
       ? `https://wa.me/${ownerWa}?text=${encodeURIComponent(waText)}`
@@ -147,16 +182,28 @@ function renderCatalog() {
             <strong>${formatMoney(ord.totalVenta, settingsLike)}</strong>
           </div>
           <div class="text-right">
-            <span class="muted small">En Bolívares (BCV)</span>
-            <strong>${ord.tasaBCV ? formatBs(ord.totalVenta, ord.tasaBCV) : '—'}</strong>
+            <span class="muted small">Moneda</span>
+            <strong>Dólares (USD)</strong>
           </div>
         </div>
+        ${renderPagoMovilBox(cat)}
         <div class="form-row-2 mt-sm">
           <a class="btn btn-secondary btn-block" target="_blank" rel="noopener" href="${escapeHtml(waHref)}">📲 Avisar por WhatsApp</a>
           <button type="button" class="btn btn-primary btn-block" id="btn-new-order">🥚 Hacer otro pedido</button>
         </div>
       </section>
     `;
+    main.querySelectorAll('[data-copy-pub-pm]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const pmCopy = [pm?.banco ? `Banco: ${pm.banco}` : '', pm?.cedula ? `Cédula: ${pm.cedula}` : '', pm?.telefono ? `Teléfono: ${pm.telefono}` : ''].filter(Boolean).join('\n');
+        try {
+          await navigator.clipboard.writeText(pmCopy);
+          showToast('Datos de Pago Móvil copiados');
+        } catch {
+          showToast('Copia los datos manualmente', 'warning');
+        }
+      });
+    });
     main.querySelector('#btn-new-order')?.addEventListener('click', () => {
       orderState.submittedOrder = null;
       for (const t of EGG_TYPES) {
@@ -196,7 +243,6 @@ function renderCatalog() {
               </div>
               <div class="small muted mb-xs">
                 Cartón: <strong>${formatMoney(pCart, settingsLike)}</strong>
-                ${cat.tasaBCV ? ` (${formatBs(pCart, cat.tasaBCV)})` : ''}
                 · Caja: <strong>${formatMoney(pCaja, settingsLike)}</strong>
               </div>
               <div class="segmented-pills two-cols mb-xs">
@@ -250,10 +296,12 @@ function renderCatalog() {
             <strong id="pub-total-usd">${formatMoney(totals.totalUsd, settingsLike)}</strong>
           </div>
           <div class="text-right">
-            <span class="muted small">Total en Bs. (BCV)</span>
-            <strong id="pub-total-bs">${cat.tasaBCV ? formatBs(totals.totalUsd, cat.tasaBCV) : '—'}</strong>
+            <span class="muted small">Moneda</span>
+            <strong>Dólares (USD)</strong>
           </div>
         </div>
+
+        ${renderPagoMovilBox(cat)}
 
         <div id="pub-overstock-warn" class="stock-guard guard-warn mt-xs" style="${totals.overStock.length > 0 ? '' : 'display:none;'}">
           <div>
@@ -269,15 +317,27 @@ function renderCatalog() {
     </section>
   `;
 
+  main.querySelectorAll('[data-copy-pub-pm]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const pm = getActivePagoMovil(cat);
+      if (!pm) return;
+      const pmCopy = [pm.banco ? `Banco: ${pm.banco}` : '', pm.cedula ? `Cédula: ${pm.cedula}` : '', pm.telefono ? `Teléfono: ${pm.telefono}` : ''].filter(Boolean).join('\n');
+      try {
+        await navigator.clipboard.writeText(pmCopy);
+        showToast('Datos de Pago Móvil copiados');
+      } catch {
+        showToast('Copia los datos manualmente', 'warning');
+      }
+    });
+  });
+
   const updateTotalsDOM = () => {
     const t = computeOrderTotals();
     const usdEl = main.querySelector('#pub-total-usd');
-    const bsEl = main.querySelector('#pub-total-bs');
     const sumLabel = main.querySelector('#pub-order-summary .small');
     const warnEl = main.querySelector('#pub-overstock-warn');
     if (sumLabel) sumLabel.textContent = `Total solicitado (${formatNumber(t.totalCartones, 1)} cart.)`;
     if (usdEl) usdEl.textContent = formatMoney(t.totalUsd, settingsLike);
-    if (bsEl) bsEl.textContent = cat.tasaBCV ? formatBs(t.totalUsd, cat.tasaBCV) : '—';
     if (warnEl) {
       warnEl.style.display = t.overStock.length > 0 ? '' : 'none';
       warnEl.innerHTML = `<div>⚠️ Solicitas más de lo disponible actualmente en: ${t.overStock.map((o) => `Tipo ${o.tipo} (disp. ${formatNumber(o.disponible, 1)} cart.)`).join(', ')}.</div>`;

@@ -81,7 +81,7 @@ export function renderConfigView(container, state) {
         ${syncStatus.mode === 'cloud' ? `
           <button type="button" class="btn btn-primary" id="btn-cloud-sync-now">🔄 Sincronizar Ahora</button>
         ` : ''}
-        <button type="button" class="btn btn-secondary" id="btn-refresh-app">📲 Actualizar App (v1.15)</button>
+        <button type="button" class="btn btn-secondary" id="btn-refresh-app">📲 Actualizar App (v1.16)</button>
         <button type="button" class="btn btn-secondary" id="btn-fb-guide">📖 Guía Firebase (Opcional)</button>
         ${syncStatus.mode === 'firebase' && store.hasLocalOnlyData() ? `
           <button type="button" class="btn btn-secondary" id="btn-push-local">☁️ Subir datos locales a Firebase</button>
@@ -236,6 +236,36 @@ export function renderConfigView(container, state) {
               <option value="auto" ${settings.decimales === 'auto' ? 'selected' : ''}>Automático</option>
               <option value="0" ${settings.decimales === '0' ? 'selected' : ''}>Sin decimales (0)</option>
             </select>
+          </label>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h3>💳 Cuenta Pago Móvil (para cobros y pedidos)</h3>
+            <p class="muted">Aparece en cobros, WhatsApp y catálogo web. Puedes modificarlo o quitarlo cuando quieras.</p>
+          </div>
+          <button type="button" class="btn btn-ghost-danger btn-sm" id="btn-clear-pagomovil">🗑️ Quitar datos</button>
+        </div>
+
+        <label class="checkbox-field mb-sm" style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+          <input type="checkbox" id="cfg-pm-activo" ${settings.pagoMovil?.activo !== false ? 'checked' : ''} />
+          <span><strong>Mostrar cuenta Pago Móvil</strong> en cobros y pedidos</span>
+        </label>
+
+        <div class="form-row-3">
+          <label class="field">
+            <span>Banco (código y nombre)</span>
+            <input type="text" id="cfg-pm-banco" value="${escapeHtml(settings.pagoMovil?.banco ?? '0114 - Banco del Caribe')}" placeholder="Ej: 0114 - Banco del Caribe" />
+          </label>
+          <label class="field">
+            <span>Cédula / RIF</span>
+            <input type="text" id="cfg-pm-cedula" value="${escapeHtml(settings.pagoMovil?.cedula ?? '24201758')}" placeholder="Ej: 24201758" />
+          </label>
+          <label class="field">
+            <span>Teléfono Pago Móvil</span>
+            <input type="tel" id="cfg-pm-telefono" value="${escapeHtml(settings.pagoMovil?.telefono ?? '04145586243')}" placeholder="Ej: 04145586243" />
           </label>
         </div>
       </section>
@@ -440,12 +470,30 @@ export function renderConfigView(container, state) {
         sacosAlimentoSemana: Number(container.querySelector('#cfg-ref-sacos').value) || 3.5,
         cajasHuevoSemana: Number(container.querySelector('#cfg-ref-cajas').value) || 3.5
       },
+      pagoMovil: {
+        activo: Boolean(container.querySelector('#cfg-pm-activo')?.checked),
+        banco: (container.querySelector('#cfg-pm-banco')?.value || '').trim(),
+        cedula: (container.querySelector('#cfg-pm-cedula')?.value || '').trim(),
+        telefono: (container.querySelector('#cfg-pm-telefono')?.value || '').trim()
+      },
       precios,
       stockInicial
     };
 
     await store.saveSettings(updated, { immediate: true });
     showToast('Configuración guardada y sincronizada');
+  });
+
+  container.querySelector('#btn-clear-pagomovil')?.addEventListener('click', () => {
+    const chk = container.querySelector('#cfg-pm-activo');
+    const b = container.querySelector('#cfg-pm-banco');
+    const c = container.querySelector('#cfg-pm-cedula');
+    const t = container.querySelector('#cfg-pm-telefono');
+    if (chk) chk.checked = false;
+    if (b) b.value = '';
+    if (c) c.value = '';
+    if (t) t.value = '';
+    showToast('Pago Móvil quitado. Toca "Guardar Toda la Configuración" para confirmar.', 'warning');
   });
 
   container.querySelector('#btn-cfg-refresh-bcv')?.addEventListener('click', async () => {

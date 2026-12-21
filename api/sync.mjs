@@ -208,12 +208,28 @@ function buildPublicCatalog(remoteData) {
     };
   }
 
+  const pmRaw = settings?.pagoMovil;
+  const pagoMovil = pmRaw && typeof pmRaw === 'object'
+    ? {
+        activo: pmRaw.activo !== false,
+        banco: String(pmRaw.banco || ''),
+        cedula: String(pmRaw.cedula || ''),
+        telefono: String(pmRaw.telefono || '')
+      }
+    : {
+        activo: true,
+        banco: '0114 - Banco del Caribe',
+        cedula: '24201758',
+        telefono: '04145586243'
+      };
+
   return {
     nombreGranja: settings.nombreGranja || 'Granja Avícola La Costa',
     moneda: settings.moneda || '$',
     tasaBCV: Number(settings.tasaBCV) || 0,
     equivalencias: eq,
     precios: settings.precios || {},
+    pagoMovil,
     stock,
     updatedAt: remoteData?.updatedAt || new Date().toISOString()
   };
