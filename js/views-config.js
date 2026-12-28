@@ -81,7 +81,7 @@ export function renderConfigView(container, state) {
         ${syncStatus.mode === 'cloud' ? `
           <button type="button" class="btn btn-primary" id="btn-cloud-sync-now">🔄 Sincronizar Ahora</button>
         ` : ''}
-        <button type="button" class="btn btn-secondary" id="btn-refresh-app">📲 Actualizar App (v1.17)</button>
+        <button type="button" class="btn btn-secondary" id="btn-refresh-app">📲 Actualizar App (v1.18.1)</button>
         <button type="button" class="btn btn-secondary" id="btn-fb-guide">📖 Guía Firebase (Opcional)</button>
         ${syncStatus.mode === 'firebase' && store.hasLocalOnlyData() ? `
           <button type="button" class="btn btn-secondary" id="btn-push-local">☁️ Subir datos locales a Firebase</button>
@@ -356,12 +356,15 @@ export function renderConfigView(container, state) {
       }
       if ('serviceWorker' in navigator) {
         const regs = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(regs.map((r) => r.update()));
+        await Promise.all(regs.map((r) => r.unregister()));
       }
     } catch {
       // ignore
     }
-    window.location.reload();
+    const url = new URL(window.location.href);
+    url.searchParams.set('v', '1.18.1');
+    url.searchParams.set('t', String(Date.now()));
+    window.location.replace(url.toString());
   });
 
   container.querySelector('#btn-open-full-audit')?.addEventListener('click', () => {
