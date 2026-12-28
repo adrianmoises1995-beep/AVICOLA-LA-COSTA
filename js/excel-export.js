@@ -7,6 +7,7 @@ import {
   calculateClientBalances,
   calculateRateLinesReport,
   getSaleRateInfo,
+  formatSaleItemsSummary,
   getExpenseRateInfo,
   getDailyProductionSummaries,
   getEquivalencias,
@@ -191,7 +192,7 @@ export function exportToExcel(state) {
     sheet2Rows.push([
       s.fecha,
       s.clienteNombre || 'Cliente General',
-      s.tipoHuevo,
+      (Array.isArray(s.items) && s.items.length > 1) ? formatSaleItemsSummary(s) : s.tipoHuevo,
       s.unidad,
       Number(s.cantidad) || 0,
       Number(s.totalCartones) || 0,
@@ -378,7 +379,7 @@ export function exportSummaryCSV(state) {
   }
   for (const s of sales) {
     const rInfo = getSaleRateInfo(s, state);
-    rows.push(['Venta', s.fecha, s.clienteNombre || '', s.tipoHuevo, s.totalCartones || 0, s.totalVenta || 0, rInfo.tasaVenta || '', rInfo.totalBsVenta || '', s.estado]);
+    rows.push(['Venta', s.fecha, s.clienteNombre || '', (Array.isArray(s.items) && s.items.length > 1) ? formatSaleItemsSummary(s) : s.tipoHuevo, s.totalCartones || 0, s.totalVenta || 0, rInfo.tasaVenta || '', rInfo.totalBsVenta || '', s.estado]);
   }
   for (const e of expenses) {
     const eRate = getExpenseRateInfo(e, state);

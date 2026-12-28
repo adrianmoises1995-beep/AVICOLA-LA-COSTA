@@ -1,5 +1,5 @@
-import { EGG_TYPES, normalizeClientName, getSalePaymentSummary } from './store.js';
-export { getSalePaymentSummary };
+import { EGG_TYPES, normalizeClientName, getSalePaymentSummary, getSaleItems, formatSaleItemsSummary } from './store.js';
+export { getSalePaymentSummary, getSaleItems, formatSaleItemsSummary };
 
 export function getEquivalencias(settings) {
   const huevosPorCarton = Math.max(1, Number(settings?.equivalencias?.huevosPorCarton) || 30);
@@ -96,8 +96,10 @@ export function calculateInventory(state) {
 
     let vendido = 0;
     for (const s of sales) {
-      if (s.tipoHuevo === tipo) {
-        vendido += Number(s.totalCartones) || 0;
+      for (const it of getSaleItems(s, cartonesPorCaja, huevosPorCarton)) {
+        if (it.tipoHuevo === tipo) {
+          vendido += Number(it.totalCartones) || 0;
+        }
       }
     }
 
@@ -785,7 +787,7 @@ export function calculateCashFlow(state, periodType = 'mes', anchorDateStr = get
         fechaVenta: s.fecha,
         tipo: 'Ingreso',
         categoria: entry.isPartial ? 'Abono Venta' : 'Cobro Venta',
-        detalle: `${s.clienteNombre || 'Cliente'} · ${s.cantidad} ${s.unidad}(s) Tipo ${s.tipoHuevo}${entry.isPartial ? ' (Abono)' : ''}${s.fecha !== (entry.fecha || s.fecha) ? ` (venta ${formatShortDateES(s.fecha)})` : ''}`,
+        detalle: `${s.clienteNombre || 'Cliente'} · ${formatSaleItemsSummary(s)}${entry.isPartial ? ' (Abono)' : ''}${s.fecha !== (entry.fecha || s.fecha) ? ` (venta ${formatShortDateES(s.fecha)})` : ''}`,
         monto: entry.montoUsd,
         tasa: entry.tasaBCV,
         tasaVenta: info.tasaVenta,
@@ -916,10 +918,12 @@ export function calculateBreakEven(state) {
   const mixCounts = { Extra: 0, A: 0, B: 0, C: 0 };
   let totalMix = 0;
   for (const s of sales) {
-    if (mixCounts[s.tipoHuevo] !== undefined) {
-      const c = Number(s.totalCartones) || 0;
-      mixCounts[s.tipoHuevo] += c;
-      totalMix += c;
+    for (const it of getSaleItems(s)) {
+      if (mixCounts[it.tipoHuevo] !== undefined) {
+        const c = Number(it.totalCartones) || 0;
+        mixCounts[it.tipoHuevo] += c;
+        totalMix += c;
+      }
     }
   }
   let mixSource = 'ventas reales';
@@ -1143,28 +1147,37 @@ export function calculateSalesStatistics(state, periodFilter = 'all') {
     totalCobradoUSD += pay.pagadoUsd;
     totalPendienteUSD += pay.saldoUsd;
 
-    if (eggMap[s.tipoHuevo]) {
-      eggMap[s.tipoHuevo].cartones += cartones;
-      eggMap[s.tipoHuevo].huevos += Math.round(cartones * huevosPorCarton);
-      eggMap[s.tipoHuevo].ingresosUSD += monto;
-      eggMap[s.tipoHuevo].ventasCount += 1;
-    }
+    const saleLineItems = getSaleItems(s, cartonesPorCaja, huevosPorCarton);
+    for (const it of saleLineItems) {
+      const itCart = Number(it.totalCartones) || 0;
+      const itMonto = Number(it.subtotal) || 0;
+      const itPrecioCarton = itCart > 0
+        ? Math.round((itMonto / itCart) * 100) / 100
+        : (Number(it.precioUnitario) || 0);
 
-    const priceKey = `${s.tipoHuevo || 'Huevo'}|${precioPorCarton.toFixed(2)}`;
-    if (!priceMap.has(priceKey)) {
-      priceMap.set(priceKey, {
-        key: priceKey,
-        tipoHuevo: s.tipoHuevo || 'Huevo',
-        precioPorCarton,
-        cartones: 0,
-        ventasCount: 0,
-        ingresosUSD: 0
-      });
+      if (eggMap[it.tipoHuevo]) {
+        eggMap[it.tipoHuevo].cartones += itCart;
+        eggMap[it.tipoHuevo].huevos += Math.round(itCart * huevosPorCarton);
+        eggMap[it.tipoHuevo].ingresosUSD += itMonto;
+        eggMap[it.tipoHuevo].ventasCount += 1;
+      }
+
+      const priceKey = `${it.tipoHuevo || 'Huevo'}|${itPrecioCarton.toFixed(2)}`;
+      if (!priceMap.has(priceKey)) {
+        priceMap.set(priceKey, {
+          key: priceKey,
+          tipoHuevo: it.tipoHuevo || 'Huevo',
+          precioPorCarton: itPrecioCarton,
+          cartones: 0,
+          ventasCount: 0,
+          ingresosUSD: 0
+        });
+      }
+      const pEntry = priceMap.get(priceKey);
+      pEntry.cartones += itCart;
+      pEntry.ventasCount += 1;
+      pEntry.ingresosUSD += itMonto;
     }
-    const pEntry = priceMap.get(priceKey);
-    pEntry.cartones += cartones;
-    pEntry.ventasCount += 1;
-    pEntry.ingresosUSD += monto;
 
     const cKey = s.clienteId || `nombre:${s.clienteNombre || 'Venta Mostrador'}`;
     if (!clientMap.has(cKey)) {

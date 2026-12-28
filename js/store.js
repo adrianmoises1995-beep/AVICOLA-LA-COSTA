@@ -89,6 +89,52 @@ export function getSalePaymentSummary(sale) {
   };
 }
 
+export function getSaleItems(sale, cartonesPorCaja = 12, huevosPorCarton = 30) {
+  if (Array.isArray(sale?.items) && sale.items.length > 0) {
+    return sale.items
+      .filter((it) => it && it.tipoHuevo)
+      .map((it) => {
+        const cantidad = Number(it.cantidad) || 0;
+        const unidad = it.unidad === 'caja' ? 'caja' : 'carton';
+        const totalCartones = Number(it.totalCartones) || (unidad === 'caja' ? cantidad * cartonesPorCaja : cantidad);
+        const totalHuevos = Number(it.totalHuevos) || Math.round(totalCartones * huevosPorCarton);
+        const precioUnitario = Number(it.precioUnitario) || 0;
+        const subtotal = Math.round((Number(it.subtotal) || (cantidad * precioUnitario)) * 100) / 100;
+        return {
+          tipoHuevo: String(it.tipoHuevo),
+          unidad,
+          cantidad,
+          totalCartones: Math.round(totalCartones * 100) / 100,
+          totalHuevos,
+          precioUnitario,
+          subtotal
+        };
+      });
+  }
+  const cantidad = Number(sale?.cantidad) || 0;
+  const unidad = sale?.unidad === 'caja' ? 'caja' : 'carton';
+  const totalCartones = Number(sale?.totalCartones) || (unidad === 'caja' ? cantidad * cartonesPorCaja : cantidad);
+  const subtotal = Math.round((Number(sale?.totalVenta) || 0) * 100) / 100;
+  return [
+    {
+      tipoHuevo: String(sale?.tipoHuevo || ''),
+      unidad,
+      cantidad,
+      totalCartones: Math.round(totalCartones * 100) / 100,
+      totalHuevos: Number(sale?.totalHuevos) || Math.round(totalCartones * huevosPorCarton),
+      precioUnitario: Number(sale?.precioUnitario) || 0,
+      subtotal
+    }
+  ];
+}
+
+export function formatSaleItemsSummary(sale) {
+  const items = getSaleItems(sale);
+  return items
+    .map((it) => `${it.cantidad} ${it.unidad}(s) Tipo ${it.tipoHuevo}`)
+    .join(' + ');
+}
+
 export function getSavedDeviceName() {
   try {
     return (localStorage.getItem(DEVICE_ACTOR_KEY) || '').trim();
@@ -305,6 +351,7 @@ class DataStore {
     this.listeners = new Set();
     this.statusListeners = new Set();
     this.fb = null; // Holds Firestore handles when active
+    this.localMutationSeq = 0;
     this.cloudMeta = {
       pendingCloudSync: false,
       settingsUpdatedAt: '',
@@ -694,6 +741,7 @@ class DataStore {
   }
 
   queueCloudPush() {
+    this.localMutationSeq += 1;
     this.cloudMeta.pendingCloudSync = true;
     this.syncStatus.pendingWrites = true;
     this.saveLocal();
@@ -714,7 +762,9 @@ class DataStore {
       return false;
     }
     if (this.cloudSyncInFlight) {
-      return this.cloudSyncInFlight;
+      await this.cloudSyncInFlight;
+      if (!force && !this.cloudMeta.pendingCloudSync) return true;
+      if (this.cloudSyncInFlight) return this.cloudSyncInFlight;
     }
 
     const now = Date.now();
@@ -724,6 +774,7 @@ class DataStore {
 
     const runSync = async () => {
       try {
+        const startSeq = this.localMutationSeq;
         if (this.cloudMeta.pendingCloudSync) {
           const res = await fetch(SYNC_API_URL, {
             method: 'POST',
@@ -748,7 +799,12 @@ class DataStore {
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const json = await res.json();
           this.lastCloudPullAt = Date.now();
-          this.applyCloudDocument(json.data, json.etag);
+          if (this.localMutationSeq === startSeq) {
+            this.applyCloudDocument(json.data, json.etag);
+          } else {
+            if (json.etag) this.cloudMeta.etag = json.etag;
+            this.saveLocal();
+          }
           return true;
         }
 
@@ -770,6 +826,10 @@ class DataStore {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = await res.json();
         this.lastCloudPullAt = Date.now();
+
+        if (this.localMutationSeq !== startSeq) {
+          return true;
+        }
 
         if (json.unchanged) {
           this.syncStatus.fromCache = false;
@@ -981,11 +1041,18 @@ class DataStore {
   }
 
   async deleteDocItem(colName, id) {
+    const prevItem = (this.state[colName] || []).find((x) => x.id === id);
+    const prevTs = String(prevItem?.updatedAt || prevItem?.cobradoAt || prevItem?.createdAt || '');
+    const nowMs = Date.now();
+    const prevMs = prevTs ? Date.parse(prevTs) : 0;
+    const delIso = new Date(Math.max(nowMs, Number.isFinite(prevMs) ? prevMs + 1000 : nowMs)).toISOString();
+
     this.state[colName] = this.state[colName].filter((x) => x.id !== id);
     if (!this.cloudMeta.deleted[colName]) {
       this.cloudMeta.deleted[colName] = {};
     }
-    this.cloudMeta.deleted[colName][id] = new Date().toISOString();
+    this.cloudMeta.deleted[colName][id] = delIso;
+    this.localMutationSeq += 1;
     this.saveLocal();
     this.notify();
 
@@ -1096,7 +1163,7 @@ class DataStore {
     await this.recordAudit(
       'crear',
       'Venta',
-      `Venta a ${saved.clienteNombre || 'Cliente'}: ${saved.cantidad} ${saved.unidad}(s) Tipo ${saved.tipoHuevo} ($${monto}${tasaTxt} · ${saved.estado})`
+      `Venta a ${saved.clienteNombre || 'Cliente'}: ${formatSaleItemsSummary(saved)} ($${monto}${tasaTxt} · ${saved.estado})`
     );
     return saved;
   }
@@ -1259,7 +1326,7 @@ class DataStore {
       await this.recordAudit(
         'eliminar',
         'Venta',
-        `Eliminó venta de ${prev.clienteNombre || 'Cliente'} ($${monto} · ${prev.cantidad} ${prev.unidad}(s))`
+        `Eliminó venta de ${prev.clienteNombre || 'Cliente'} ($${monto} · ${formatSaleItemsSummary(prev)})`
       );
     }
   }
@@ -1685,15 +1752,20 @@ class DataStore {
 
   async purgeClientActivity(clientRef, { deleteClient = false } = {}) {
     const found = this.getClientActivityMatches(clientRef);
-    const nowIso = new Date().toISOString();
     const removeIds = (colName, items) => {
       if (!items.length) return;
-      const idSet = new Set(items.map((x) => x.id).filter(Boolean));
-      this.state[colName] = (this.state[colName] || []).filter((x) => !idSet.has(x.id));
+      const nowMs = Date.now();
+      const idSet = new Set();
       if (!this.cloudMeta.deleted[colName]) this.cloudMeta.deleted[colName] = {};
-      for (const id of idSet) {
-        this.cloudMeta.deleted[colName][id] = nowIso;
+      for (const item of items) {
+        if (!item?.id) continue;
+        idSet.add(item.id);
+        const prevTs = String(item.updatedAt || item.cobradoAt || item.createdAt || '');
+        const prevMs = prevTs ? Date.parse(prevTs) : 0;
+        const delIso = new Date(Math.max(nowMs, Number.isFinite(prevMs) ? prevMs + 1000 : nowMs)).toISOString();
+        this.cloudMeta.deleted[colName][item.id] = delIso;
       }
+      this.state[colName] = (this.state[colName] || []).filter((x) => !idSet.has(x.id));
     };
 
     removeIds('sales', found.sales);
@@ -1701,11 +1773,17 @@ class DataStore {
     removeIds('paymentReports', found.paymentReports);
 
     if (deleteClient && found.clientId) {
+      const cli = (this.state.clients || []).find((c) => c.id === found.clientId);
+      const prevMs = cli?.updatedAt ? Date.parse(cli.updatedAt) : 0;
+      const delIso = new Date(Math.max(Date.now(), Number.isFinite(prevMs) ? prevMs + 1000 : Date.now())).toISOString();
       this.state.clients = (this.state.clients || []).filter((c) => c.id !== found.clientId);
       if (!this.cloudMeta.deleted.clients) this.cloudMeta.deleted.clients = {};
-      this.cloudMeta.deleted.clients[found.clientId] = nowIso;
+      this.cloudMeta.deleted.clients[found.clientId] = delIso;
     }
 
+    this.localMutationSeq += 1;
+    this.cloudMeta.pendingCloudSync = true;
+    this.syncStatus.pendingWrites = true;
     this.saveLocal();
     this.notify();
 

@@ -82,6 +82,48 @@ function sanitizeAbonosPublic(abonos = []) {
     }));
 }
 
+function getSaleItems(sale, cartonesPorCaja = 12) {
+  if (Array.isArray(sale?.items) && sale.items.length > 0) {
+    return sale.items
+      .filter((it) => it && it.tipoHuevo)
+      .map((it) => {
+        const cantidad = Number(it.cantidad) || 0;
+        const unidad = it.unidad === 'caja' ? 'caja' : 'carton';
+        const totalCartones = Number(it.totalCartones) || (unidad === 'caja' ? cantidad * cartonesPorCaja : cantidad);
+        const precioUnitario = Number(it.precioUnitario) || 0;
+        const subtotal = Math.round((Number(it.subtotal) || (cantidad * precioUnitario)) * 100) / 100;
+        return {
+          tipoHuevo: String(it.tipoHuevo),
+          unidad,
+          cantidad,
+          totalCartones: Math.round(totalCartones * 100) / 100,
+          precioUnitario,
+          subtotal
+        };
+      });
+  }
+  const cantidad = Number(sale?.cantidad) || 0;
+  const unidad = sale?.unidad === 'caja' ? 'caja' : 'carton';
+  const totalCartones = Number(sale?.totalCartones) || (unidad === 'caja' ? cantidad * cartonesPorCaja : cantidad);
+  const subtotal = Math.round((Number(sale?.totalVenta) || 0) * 100) / 100;
+  return [
+    {
+      tipoHuevo: String(sale?.tipoHuevo || ''),
+      unidad,
+      cantidad,
+      totalCartones: Math.round(totalCartones * 100) / 100,
+      precioUnitario: Number(sale?.precioUnitario) || 0,
+      subtotal
+    }
+  ];
+}
+
+function formatSaleItemsSummary(sale, cartonesPorCaja = 12) {
+  return getSaleItems(sale, cartonesPorCaja)
+    .map((it) => `${it.cantidad} ${it.unidad}(s) Tipo ${it.tipoHuevo}`)
+    .join(' + ');
+}
+
 function sanitizeProofDataUrl(raw) {
   const val = String(raw || '').trim();
   if (!val) return '';
@@ -284,7 +326,9 @@ function buildPublicCatalog(remoteData) {
     }
     let vendido = 0;
     for (const s of sales) {
-      if (s?.tipoHuevo === tipo) vendido += Number(s.totalCartones) || 0;
+      for (const it of getSaleItems(s, eq.cartonesPorCaja)) {
+        if (it.tipoHuevo === tipo) vendido += Number(it.totalCartones) || 0;
+      }
     }
     let merma = 0;
     for (const l of losses) {
@@ -385,16 +429,14 @@ function buildPublicInvoice(remoteData, token = '') {
       abonos: abonosPublic,
       pendingReportsCount: pendingReps.length,
       pendingReportsUsd,
-      items: [
-        {
-          fecha: sale.fecha || '',
-          resumen: `${sale.cantidad} ${sale.unidad}(s) Tipo ${sale.tipoHuevo}`,
-          montoUsd: pay.totalUsd,
-          pagadoUsd: pay.pagadoUsd,
-          saldoUsd: pay.saldoUsd,
-          estado: pay.estado
-        }
-      ]
+      items: getSaleItems(sale).map((it) => ({
+        fecha: sale.fecha || '',
+        resumen: `${it.cantidad} ${it.unidad}(s) Tipo ${it.tipoHuevo}`,
+        montoUsd: it.subtotal,
+        pagadoUsd: 0,
+        saldoUsd: it.subtotal,
+        estado: pay.estado
+      }))
     };
   }
 
@@ -425,7 +467,7 @@ function buildPublicInvoice(remoteData, token = '') {
     }
     return {
       fecha: s.fecha || '',
-      resumen: `${s.cantidad} ${s.unidad}(s) Tipo ${s.tipoHuevo}`,
+      resumen: formatSaleItemsSummary(s),
       montoUsd: pay.totalUsd,
       pagadoUsd: pay.pagadoUsd,
       saldoUsd: pay.saldoUsd,
@@ -738,7 +780,7 @@ export async function POST(request) {
       if (matchedSale) {
         const pay = getSalePaymentSummary(matchedSale);
         saldoPendiente = pay.saldoUsd;
-        saleResumen = `${matchedSale.cantidad} ${matchedSale.unidad}(s) Tipo ${matchedSale.tipoHuevo} (${matchedSale.fecha || ''})`;
+        saleResumen = `${formatSaleItemsSummary(matchedSale)} (${matchedSale.fecha || ''})`;
       } else if (matchedClient) {
         const normClientName = normalizeClientName(matchedClient.nombre);
         const pendingSales = salesList.filter((s) => {

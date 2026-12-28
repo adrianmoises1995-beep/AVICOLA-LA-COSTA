@@ -10,6 +10,8 @@ import {
   calculateRateLinesReport,
   getSaleRateInfo,
   getSalePaymentSummary,
+  getSaleItems,
+  formatSaleItemsSummary,
   getEquivalencias,
   getTotalAves,
   formatCajasYCartones,
@@ -164,7 +166,7 @@ function buildSaleWhatsAppMessage(sale, settings, client = null, payToken = '') 
     `🥚 *${settings?.nombreGranja || 'Granja Avícola La Costa'}*`,
     `Hola ${nombre}, te comparto el detalle de tu pedido:`,
     `• Fecha: ${formatShortDateES(sale.fecha)}`,
-    `• Producto: ${sale.cantidad} ${sale.unidad}(s) Huevo Tipo ${sale.tipoHuevo} (${formatNumber(sale.totalCartones, 1)} cart.)`,
+    `• Producto: ${formatSaleItemsSummary(sale)} (${formatNumber(sale.totalCartones, 1)} cart.)`,
     `• Total pedido: ${formatMoney(pay.totalUsd, settings)}`,
     ...(pay.isPartial ? [
       `• Abonado: *−${formatMoney(pay.pagadoUsd, settings)}*`,
@@ -187,7 +189,7 @@ function buildDebtorWhatsAppMessage(debtor, settings, payToken = '') {
     .map((v) => {
       const pay = getSalePaymentSummary(v);
       const abonoTxt = pay.isPartial ? ` · Abonado ${formatMoney(pay.pagadoUsd, settings)} · Resta ${formatMoney(pay.saldoUsd, settings)}` : ` (${formatMoney(pay.saldoUsd, settings)})`;
-      return `  - ${formatShortDateES(v.fecha)}: ${v.cantidad} ${v.unidad}(s) Tipo ${v.tipoHuevo}${abonoTxt}`;
+      return `  - ${formatShortDateES(v.fecha)}: ${formatSaleItemsSummary(v)}${abonoTxt}`;
     });
   const secureToken = String(payToken || debtor?.payToken || '').trim();
   return [
@@ -263,7 +265,7 @@ function openCollectPaymentModal(sale, state) {
   openModal(`Registrar Cobro / Abono — ${sale.clienteNombre || 'Cliente'}`, `
     <form id="modal-collect-form" class="modal-form">
       <div class="sync-info-box">
-        <div><strong>Venta:</strong> ${formatShortDateES(sale.fecha)} · ${sale.cantidad} ${sale.unidad}(s) Tipo ${escapeHtml(sale.tipoHuevo)}</div>
+        <div><strong>Venta:</strong> ${formatShortDateES(sale.fecha)} · ${escapeHtml(formatSaleItemsSummary(sale))}</div>
         <div class="small">Total pedido: <strong>${formatMoney(totalUsd, settings)}</strong>${pagadoAntesUsd > 0 ? ` · Ya abonado: <strong class="text-green">${formatMoney(pagadoAntesUsd, settings)}</strong>` : ''}</div>
         <div class="small">Saldo pendiente actual: <strong class="text-red">${formatMoney(saldoActualUsd, settings)}</strong>${defaultRate > 0 ? ` (${formatBs(saldoActualUsd, defaultRate)} @ ${formatRate(defaultRate)})` : ''}</div>
         <div class="small muted">Tasa día de venta: <strong>${formatRate(rInfo.tasaVenta)}</strong> → ${formatBsAmount(rInfo.totalBsVenta)}</div>
@@ -407,7 +409,7 @@ function openCollectPaymentModal(sale, state) {
         openRemainingBalanceShareModal({
           clienteNombre: sale.clienteNombre || 'Cliente',
           clienteTelefono: matchedCli?.telefono || '',
-          resumen: `${sale.cantidad} ${sale.unidad}(s) Tipo ${sale.tipoHuevo}`,
+          resumen: formatSaleItemsSummary(sale),
           totalVentaUsd: totalUsd,
           pagadoAcumuladoUsd: Math.round((pagadoAntesUsd + res.abono.montoUsd) * 100) / 100,
           montoAbonoUsd: res.abono.montoUsd,
@@ -473,6 +475,7 @@ export function renderVentasView(container, state, uiState) {
         const q = uiState.salesSearch.trim().toLowerCase();
         return (s.clienteNombre || '').toLowerCase().includes(q) ||
           (s.tipoHuevo || '').toLowerCase().includes(q) ||
+          formatSaleItemsSummary(s).toLowerCase().includes(q) ||
           (s.referenciaPago || '').toLowerCase().includes(q);
       }
       return true;
@@ -769,9 +772,18 @@ export function renderVentasView(container, state, uiState) {
                     ${s.referenciaPago ? `<span class="badge badge-neutral">Ref: ${escapeHtml(s.referenciaPago)}</span>` : ''}
                   </div>
                   <div class="list-sub">
-                    ${formatShortDateES(s.fecha)} · <strong>${s.cantidad} ${s.unidad}(s)</strong> Tipo ${s.tipoHuevo} (${formatNumber(s.totalCartones, 1)} cart.) · <strong>${formatMoney(pay.totalUsd, settings)}</strong>
+                    ${formatShortDateES(s.fecha)} · <strong>${escapeHtml(formatSaleItemsSummary(s))}</strong> (${formatNumber(s.totalCartones, 1)} cart.) · <strong>${formatMoney(pay.totalUsd, settings)}</strong>
                     ${pay.isPartial ? ` · Abonado: <strong class="text-green">${formatMoney(pay.pagadoUsd, settings)}</strong> · Resta: <strong class="text-red">${formatMoney(pay.saldoUsd, settings)}</strong>` : ''}
                   </div>
+                  ${(() => {
+                    const lineItems = getSaleItems(s, eq.cartonesPorCaja, eq.huevosPorCarton);
+                    if (lineItems.length <= 1) return '';
+                    return `
+                      <div class="small muted" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:2px;">
+                        ${lineItems.map((it) => `<span class="badge badge-neutral">${it.cantidad} ${it.unidad}(s) Tipo ${escapeHtml(it.tipoHuevo)}: ${formatMoney(it.subtotal, settings)}</span>`).join('')}
+                      </div>
+                    `;
+                  })()}
                   <div class="rate-line-strip">
                     <span class="rate-pill">
                       Venta: <strong>${formatRate(rInfo.tasaVenta)}</strong> → <strong>${formatBsAmount(rInfo.totalBsVenta)}</strong>${rInfo.exactVenta ? '' : ' <small>(ref.)</small>'}
@@ -1119,35 +1131,64 @@ export function renderVentasView(container, state, uiState) {
       }
 
       const fechaDisp = getTodayISO();
-      for (const it of (ord.items || [])) {
-        const totCart = Number(it.totalCartones) || 0;
-        const totHuevos = Math.round(totCart * eq.huevosPorCarton);
-        const totVenta = Math.round((Number(it.subtotal) || (Number(it.cantidad) * Number(it.precioUnitario))) * 100) / 100;
-        await store.addSale({
-          fecha: fechaDisp,
-          clienteId: matchedClient?.id || null,
-          clienteNombre: matchedClient?.nombre || ord.clienteNombre,
-          tipoHuevo: it.tipoHuevo,
-          unidad: it.unidad,
-          cantidad: Number(it.cantidad) || 0,
-          totalCartones: totCart,
-          totalHuevos: totHuevos,
-          precioUnitario: Number(it.precioUnitario) || 0,
-          totalVenta: totVenta,
-          tasaBCV: tasaSold,
-          totalBs: tasaSold > 0 ? Math.round(totVenta * tasaSold * 100) / 100 : 0,
-          tasaCobro: estado === 'Pagado' ? tasaSold : null,
-          totalBsCobrado: estado === 'Pagado' && tasaSold > 0 ? Math.round(totVenta * tasaSold * 100) / 100 : null,
-          referenciaPago: ord.referenciaPago || '',
-          comprobantePago: ord.comprobantePago || '',
-          estado,
-          fechaCobro: estado === 'Pagado' ? fechaDisp : null,
-          notas: ord.notas ? `Pedido web: ${ord.notas}` : 'Pedido desde catálogo web'
-        });
+      const rawOrderItems = Array.isArray(ord.items) ? ord.items : [];
+      if (rawOrderItems.length === 0) {
+        showToast('Este pedido no tiene productos', 'warning');
+        return;
       }
+      const lineItems = rawOrderItems.map((it) => {
+        const cantidad = Number(it.cantidad) || 0;
+        const unidad = it.unidad === 'caja' ? 'caja' : 'carton';
+        const totalCartones = Number(it.totalCartones) || (unidad === 'caja' ? cantidad * eq.cartonesPorCaja : cantidad);
+        const totalHuevos = Math.round(totalCartones * eq.huevosPorCarton);
+        const precioUnitario = Number(it.precioUnitario) || 0;
+        const subtotal = Math.round((Number(it.subtotal) || (cantidad * precioUnitario)) * 100) / 100;
+        return {
+          tipoHuevo: it.tipoHuevo,
+          unidad,
+          cantidad,
+          totalCartones: Math.round(totalCartones * 100) / 100,
+          totalHuevos,
+          precioUnitario,
+          subtotal
+        };
+      });
+      const totCart = Math.round(lineItems.reduce((sum, it) => sum + it.totalCartones, 0) * 100) / 100;
+      const totHuevos = lineItems.reduce((sum, it) => sum + it.totalHuevos, 0);
+      const totVenta = Math.round(lineItems.reduce((sum, it) => sum + it.subtotal, 0) * 100) / 100;
+      const isSingle = lineItems.length === 1;
+      const tipoResumen = isSingle
+        ? lineItems[0].tipoHuevo
+        : lineItems.map((it) => it.tipoHuevo).join(' + ');
+
+      await store.addSale({
+        fecha: fechaDisp,
+        clienteId: matchedClient?.id || null,
+        clienteNombre: matchedClient?.nombre || ord.clienteNombre,
+        orderId: ord.id,
+        items: lineItems,
+        tipoHuevo: tipoResumen,
+        unidad: isSingle ? lineItems[0].unidad : 'varios',
+        cantidad: isSingle ? lineItems[0].cantidad : totCart,
+        totalCartones: totCart,
+        totalHuevos: totHuevos,
+        precioUnitario: isSingle
+          ? lineItems[0].precioUnitario
+          : (totCart > 0 ? Math.round((totVenta / totCart) * 100) / 100 : 0),
+        totalVenta: totVenta,
+        tasaBCV: tasaSold,
+        totalBs: tasaSold > 0 ? Math.round(totVenta * tasaSold * 100) / 100 : 0,
+        tasaCobro: estado === 'Pagado' ? tasaSold : null,
+        totalBsCobrado: estado === 'Pagado' && tasaSold > 0 ? Math.round(totVenta * tasaSold * 100) / 100 : null,
+        referenciaPago: ord.referenciaPago || '',
+        comprobantePago: ord.comprobantePago || '',
+        estado,
+        fechaCobro: estado === 'Pagado' ? fechaDisp : null,
+        notas: ord.notas ? `Pedido web: ${ord.notas}` : 'Pedido desde catálogo web'
+      });
 
       await store.markOrderDispatched(ord.id, estado);
-      showToast(`Pedido de ${ord.clienteNombre} despachado (${estado}) y descontado del stock`);
+      showToast(`Pedido de ${ord.clienteNombre} despachado como 1 factura (${estado}) y descontado del stock`);
     });
   });
 
@@ -1466,7 +1507,7 @@ export function renderVentasView(container, state, uiState) {
               <div class="list-item">
                 <div class="list-item-main">
                   <div class="list-title">
-                    <strong>${formatShortDateES(v.fecha)}</strong> · ${v.cantidad} ${v.unidad}(s) ${v.tipoHuevo}
+                    <strong>${formatShortDateES(v.fecha)}</strong> · ${escapeHtml(formatSaleItemsSummary(v))}
                     <span class="badge ${pay.isPaid ? 'badge-green' : 'badge-amber'}">${badgeTxt}</span>
                   </div>
                   <div class="list-sub">
