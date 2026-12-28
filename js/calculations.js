@@ -752,36 +752,71 @@ export function calculateCashFlow(state, periodType = 'mes', anchorDateStr = get
   const utilidadNetaReal = totalCobrado - totalInvertido;
   const margenNeto = totalCobrado > 0 ? (utilidadNetaReal / totalCobrado) * 100 : 0;
 
-  // Tabla detallada cronológica
+  const totalCobradoBs = ventasCobradasPeriodo.reduce((sum, s) => {
+    const info = getSaleRateInfo(s, state);
+    return sum + info.totalBsCobro;
+  }, 0);
+  const totalCobradoBsHistorico = sales
+    .filter((s) => s.estado === 'Pagado')
+    .reduce((sum, s) => sum + getSaleRateInfo(s, state).totalBsCobro, 0);
+  const totalInvertidoBs = gastosPeriodo.reduce((sum, g) => sum + getExpenseRateInfo(g, state).totalBs, 0);
+
+  // Tabla detallada cronológica con tasas históricas
   const movimientos = [
-    ...ventasCobradasPeriodo.map((s) => ({
-      id: s.id,
-      fecha: s.fechaCobro || s.fecha,
-      tipo: 'Ingreso',
-      categoria: 'Cobro Venta',
-      detalle: `${s.clienteNombre || 'Cliente'} · ${s.cantidad} ${s.unidad}(s) Tipo ${s.tipoHuevo}${s.fecha !== (s.fechaCobro || s.fecha) ? ` (venta ${formatShortDateES(s.fecha)})` : ''}`,
-      monto: Number(s.totalVenta) || 0
-    })),
-    ...gastosPeriodo.map((g) => ({
-      id: g.id,
-      fecha: g.fecha,
-      tipo: 'Egreso',
-      categoria: g.categoria,
-      detalle: g.descripcion || `${g.categoria}${g.cantidad ? ` (${g.cantidad} u.)` : ''}`,
-      monto: -(Number(g.total) || 0)
-    }))
+    ...ventasCobradasPeriodo.map((s) => {
+      const info = getSaleRateInfo(s, state);
+      return {
+        id: s.id,
+        fecha: s.fechaCobro || s.fecha,
+        fechaVenta: s.fecha,
+        tipo: 'Ingreso',
+        categoria: 'Cobro Venta',
+        detalle: `${s.clienteNombre || 'Cliente'} · ${s.cantidad} ${s.unidad}(s) Tipo ${s.tipoHuevo}${s.fecha !== (s.fechaCobro || s.fecha) ? ` (venta ${formatShortDateES(s.fecha)})` : ''}`,
+        monto: Number(s.totalVenta) || 0,
+        tasa: info.tasaCobro,
+        tasaVenta: info.tasaVenta,
+        totalBs: info.totalBsCobro,
+        totalBsVenta: info.totalBsVenta,
+        diffBs: info.diffBs,
+        exactRate: info.exactCobro,
+        referenciaPago: s.referenciaPago || '',
+        comprobantePago: s.comprobantePago || ''
+      };
+    }),
+    ...gastosPeriodo.map((g) => {
+      const info = getExpenseRateInfo(g, state);
+      return {
+        id: g.id,
+        fecha: g.fecha,
+        tipo: 'Egreso',
+        categoria: g.categoria,
+        detalle: g.descripcion || `${g.categoria}${g.cantidad ? ` (${g.cantidad} u.)` : ''}`,
+        monto: -(Number(g.total) || 0),
+        tasa: info.tasa,
+        tasaVenta: info.tasa,
+        totalBs: -info.totalBs,
+        totalBsVenta: -info.totalBs,
+        diffBs: 0,
+        exactRate: info.exact,
+        referenciaPago: '',
+        comprobantePago: ''
+      };
+    })
   ].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
 
   return {
     period,
     totalCobrado,
+    totalCobradoBs,
     totalCobradoHistorico,
+    totalCobradoBsHistorico,
     ventasCobradasCount: ventasCobradasPeriodo.length,
     totalPorCobrarGlobal: totalPorCobrar,
     porCobrarPeriodo,
     deudores,
     inversionPorCategoria,
     totalInvertido,
+    totalInvertidoBs,
     inversionHistoricaPorCategoria,
     totalInvertidoHistorico,
     utilidadNetaReal,
@@ -1223,4 +1258,452 @@ export function calculateSalesStatistics(state, periodFilter = 'all') {
     expensesSummary,
     weeklyComparison: calculateWeeklyTraceability(state).slice(0, 8).reverse()
   };
+}
+
+// ---------------- HISTORIAL DE TASAS Y REPORTES POR LÍNEAS ----------------
+
+export function resolveHistoricalRate(dateStr, rateHistory = [], fallbackRate = 0) {
+  const fb = Math.round((Number(fallbackRate) || 0) * 100) / 100;
+  const list = Array.isArray(rateHistory) ? rateHistory : [];
+  if (!dateStr || list.length === 0) {
+    return { tasa: fb, exact: false, source: 'actual' };
+  }
+  const exactMatches = list
+    .filter((r) => r.fecha === dateStr && Number(r.tasa) > 0)
+    .sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
+  if (exactMatches.length > 0) {
+    return {
+      tasa: Math.round(Number(exactMatches[0].tasa) * 100) / 100,
+      exact: true,
+      source: exactMatches[0].source || 'historial'
+    };
+  }
+  const prior = list
+    .filter((r) => r.fecha && r.fecha < dateStr && Number(r.tasa) > 0)
+    .sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
+  if (prior.length > 0) {
+    return {
+      tasa: Math.round(Number(prior[0].tasa) * 100) / 100,
+      exact: false,
+      source: `prev:${prior[0].fecha}`
+    };
+  }
+  return { tasa: fb, exact: false, source: 'actual' };
+}
+
+export function getSaleRateInfo(sale, state) {
+  const fallback = Number(state?.settings?.tasaBCV) || 0;
+  const rateHistory = state?.rateHistory || [];
+  const totalUsd = Math.round((Number(sale?.totalVenta) || 0) * 100) / 100;
+
+  const savedSaleRate = Number(sale?.tasaVenta) || Number(sale?.tasaBCV) || 0;
+  let tasaVenta = savedSaleRate;
+  let exactVenta = savedSaleRate > 0;
+  if (!exactVenta) {
+    const resolved = resolveHistoricalRate(sale?.fecha, rateHistory, fallback);
+    tasaVenta = resolved.tasa;
+    exactVenta = resolved.exact;
+  }
+  const totalBsVenta = Number(sale?.totalBs) > 0 && savedSaleRate > 0
+    ? Math.round(Number(sale.totalBs) * 100) / 100
+    : (tasaVenta > 0 ? Math.round(totalUsd * tasaVenta * 100) / 100 : 0);
+
+  const isPaid = sale?.estado === 'Pagado';
+  const savedCobroRate = Number(sale?.tasaCobro) || 0;
+  let tasaCobro = 0;
+  let exactCobro = false;
+  let totalBsCobro = 0;
+
+  if (isPaid) {
+    if (savedCobroRate > 0) {
+      tasaCobro = Math.round(savedCobroRate * 100) / 100;
+      exactCobro = true;
+    } else if (savedSaleRate > 0) {
+      tasaCobro = Math.round(savedSaleRate * 100) / 100;
+      exactCobro = true;
+    } else {
+      const resolved = resolveHistoricalRate(sale?.fechaCobro || sale?.fecha, rateHistory, fallback);
+      tasaCobro = resolved.tasa;
+      exactCobro = resolved.exact;
+    }
+    totalBsCobro = Number(sale?.totalBsCobrado) > 0 && savedCobroRate > 0
+      ? Math.round(Number(sale.totalBsCobrado) * 100) / 100
+      : (tasaCobro > 0 ? Math.round(totalUsd * tasaCobro * 100) / 100 : 0);
+  }
+
+  return {
+    tasaVenta: Math.round(tasaVenta * 100) / 100,
+    totalBsVenta,
+    exactVenta,
+    tasaCobro: Math.round(tasaCobro * 100) / 100,
+    totalBsCobro,
+    exactCobro,
+    diffBs: isPaid ? Math.round((totalBsCobro - totalBsVenta) * 100) / 100 : 0
+  };
+}
+
+export function getExpenseRateInfo(expense, state) {
+  const fallback = Number(state?.settings?.tasaBCV) || 0;
+  const rateHistory = state?.rateHistory || [];
+  const totalUsd = Math.round((Number(expense?.total) || 0) * 100) / 100;
+  const savedRate = Number(expense?.tasaBCV) || 0;
+  let tasa = savedRate;
+  let exact = savedRate > 0;
+  if (!exact) {
+    const resolved = resolveHistoricalRate(expense?.fecha, rateHistory, fallback);
+    tasa = resolved.tasa;
+    exact = resolved.exact;
+  }
+  const totalBs = Number(expense?.totalBs) > 0 && savedRate > 0
+    ? Math.round(Number(expense.totalBs) * 100) / 100
+    : (tasa > 0 ? Math.round(totalUsd * tasa * 100) / 100 : 0);
+  return {
+    tasa: Math.round(tasa * 100) / 100,
+    totalBs,
+    exact
+  };
+}
+
+export function calculateRateLinesReport(state, tasaHoyOverride = null) {
+  const sales = state?.sales || [];
+  const expenses = state?.expenses || [];
+  const rateHistory = state?.rateHistory || [];
+  const tasaHoy = Number(tasaHoyOverride) > 0
+    ? Number(tasaHoyOverride)
+    : (Number(state?.settings?.tasaBCV) || 0);
+
+  const lineMap = new Map();
+  const tierMap = new Map();
+
+  const ensureLine = (fecha, tasa) => {
+    const cleanDate = fecha || getTodayISO();
+    const cleanRate = Math.round((Number(tasa) || 0) * 100) / 100;
+    const key = `${cleanDate}|${cleanRate.toFixed(2)}`;
+    if (!lineMap.has(key)) {
+      lineMap.set(key, {
+        key,
+        fecha: cleanDate,
+        tasa: cleanRate,
+        ventasCount: 0,
+        vendidoUsd: 0,
+        vendidoBs: 0,
+        cobrosCount: 0,
+        cobradoUsd: 0,
+        cobradoBs: 0,
+        gastosCount: 0,
+        gastadoUsd: 0,
+        gastadoBs: 0,
+        exactCount: 0,
+        legacyCount: 0
+      });
+    }
+    return lineMap.get(key);
+  };
+
+  const ensureTier = (tasa) => {
+    const cleanRate = Math.round((Number(tasa) || 0) * 100) / 100;
+    const key = cleanRate.toFixed(2);
+    if (!tierMap.has(key)) {
+      tierMap.set(key, {
+        key,
+        tasa: cleanRate,
+        fechas: new Set(),
+        ventasCount: 0,
+        vendidoUsd: 0,
+        vendidoBs: 0,
+        cobrosCount: 0,
+        cobradoUsd: 0,
+        cobradoBs: 0,
+        gastosCount: 0,
+        gastadoUsd: 0,
+        gastadoBs: 0
+      });
+    }
+    return tierMap.get(key);
+  };
+
+  let totalCobradoUsd = 0;
+  let totalCobradoBs = 0;
+  let totalVendidoUsd = 0;
+  let totalVendidoBs = 0;
+  let totalGastadoUsd = 0;
+  let totalGastadoBs = 0;
+
+  for (const s of sales) {
+    const info = getSaleRateInfo(s, state);
+    const usd = Number(s.totalVenta) || 0;
+    totalVendidoUsd += usd;
+    totalVendidoBs += info.totalBsVenta;
+
+    const vLine = ensureLine(s.fecha, info.tasaVenta);
+    vLine.ventasCount += 1;
+    vLine.vendidoUsd += usd;
+    vLine.vendidoBs += info.totalBsVenta;
+    if (info.exactVenta) vLine.exactCount += 1; else vLine.legacyCount += 1;
+
+    const vTier = ensureTier(info.tasaVenta);
+    if (s.fecha) vTier.fechas.add(s.fecha);
+    vTier.ventasCount += 1;
+    vTier.vendidoUsd += usd;
+    vTier.vendidoBs += info.totalBsVenta;
+
+    if (s.estado === 'Pagado') {
+      const cDate = s.fechaCobro || s.fecha;
+      totalCobradoUsd += usd;
+      totalCobradoBs += info.totalBsCobro;
+
+      const cLine = ensureLine(cDate, info.tasaCobro);
+      cLine.cobrosCount += 1;
+      cLine.cobradoUsd += usd;
+      cLine.cobradoBs += info.totalBsCobro;
+
+      const cTier = ensureTier(info.tasaCobro);
+      if (cDate) cTier.fechas.add(cDate);
+      cTier.cobrosCount += 1;
+      cTier.cobradoUsd += usd;
+      cTier.cobradoBs += info.totalBsCobro;
+    }
+  }
+
+  for (const e of expenses) {
+    const info = getExpenseRateInfo(e, state);
+    const usd = Number(e.total) || 0;
+    totalGastadoUsd += usd;
+    totalGastadoBs += info.totalBs;
+
+    const gLine = ensureLine(e.fecha, info.tasa);
+    gLine.gastosCount += 1;
+    gLine.gastadoUsd += usd;
+    gLine.gastadoBs += info.totalBs;
+    if (info.exact) gLine.exactCount += 1; else gLine.legacyCount += 1;
+
+    const gTier = ensureTier(info.tasa);
+    if (e.fecha) gTier.fechas.add(e.fecha);
+    gTier.gastosCount += 1;
+    gTier.gastadoUsd += usd;
+    gTier.gastadoBs += info.totalBs;
+  }
+
+  // Also add standalone rate snapshots so users see recorded daily rate evolution
+  const evoMap = new Map();
+  for (const r of rateHistory) {
+    if (!r.fecha || !(Number(r.tasa) > 0)) continue;
+    const key = r.fecha;
+    if (!evoMap.has(key) || String(r.updatedAt || '') >= String(evoMap.get(key).updatedAt || '')) {
+      evoMap.set(key, {
+        fecha: r.fecha,
+        tasa: Math.round(Number(r.tasa) * 100) / 100,
+        source: r.source || 'Historial',
+        cobradoUsd: 0,
+        cobradoBs: 0,
+        cobrosCount: 0,
+        updatedAt: r.updatedAt || r.createdAt || ''
+      });
+    }
+  }
+
+  const lines = Array.from(lineMap.values())
+    .map((l) => {
+      const equivHoyBs = tasaHoy > 0 ? Math.round(l.cobradoUsd * tasaHoy * 100) / 100 : l.cobradoBs;
+      return {
+        ...l,
+        vendidoUsd: Math.round(l.vendidoUsd * 100) / 100,
+        vendidoBs: Math.round(l.vendidoBs * 100) / 100,
+        cobradoUsd: Math.round(l.cobradoUsd * 100) / 100,
+        cobradoBs: Math.round(l.cobradoBs * 100) / 100,
+        gastadoUsd: Math.round(l.gastadoUsd * 100) / 100,
+        gastadoBs: Math.round(l.gastadoBs * 100) / 100,
+        netoCobradoUsd: Math.round((l.cobradoUsd - l.gastadoUsd) * 100) / 100,
+        netoCobradoBs: Math.round((l.cobradoBs - l.gastadoBs) * 100) / 100,
+        cobradoEquivHoyBs: equivHoyBs,
+        diferenciaVsHoyBs: Math.round((equivHoyBs - l.cobradoBs) * 100) / 100
+      };
+    })
+    .sort((a, b) => b.fecha.localeCompare(a.fecha) || (b.tasa - a.tasa));
+
+  for (const l of lines) {
+    if (!evoMap.has(l.fecha)) {
+      evoMap.set(l.fecha, {
+        fecha: l.fecha,
+        tasa: l.tasa,
+        source: l.legacyCount > 0 && l.exactCount === 0 ? 'Referencia' : 'Movimiento',
+        cobradoUsd: l.cobradoUsd,
+        cobradoBs: l.cobradoBs,
+        cobrosCount: l.cobrosCount,
+        updatedAt: ''
+      });
+    } else {
+      const entry = evoMap.get(l.fecha);
+      entry.cobradoUsd = Math.round((entry.cobradoUsd + l.cobradoUsd) * 100) / 100;
+      entry.cobradoBs = Math.round((entry.cobradoBs + l.cobradoBs) * 100) / 100;
+      entry.cobrosCount += l.cobrosCount;
+      if (l.cobradoUsd > 0 && l.tasa > 0) entry.tasa = l.tasa;
+    }
+  }
+
+  const byRateTier = Array.from(tierMap.values())
+    .map((t) => {
+      const equivHoyBs = tasaHoy > 0 ? Math.round(t.cobradoUsd * tasaHoy * 100) / 100 : t.cobradoBs;
+      return {
+        ...t,
+        fechasCount: t.fechas.size,
+        fechasList: Array.from(t.fechas).sort(),
+        vendidoUsd: Math.round(t.vendidoUsd * 100) / 100,
+        vendidoBs: Math.round(t.vendidoBs * 100) / 100,
+        cobradoUsd: Math.round(t.cobradoUsd * 100) / 100,
+        cobradoBs: Math.round(t.cobradoBs * 100) / 100,
+        gastadoUsd: Math.round(t.gastadoUsd * 100) / 100,
+        gastadoBs: Math.round(t.gastadoBs * 100) / 100,
+        cobradoEquivHoyBs: equivHoyBs,
+        diferenciaVsHoyBs: Math.round((equivHoyBs - t.cobradoBs) * 100) / 100
+      };
+    })
+    .sort((a, b) => b.tasa - a.tasa);
+
+  const totalCobradoEquivHoyBs = tasaHoy > 0
+    ? Math.round(totalCobradoUsd * tasaHoy * 100) / 100
+    : Math.round(totalCobradoBs * 100) / 100;
+
+  return {
+    tasaHoy,
+    lines,
+    byRateTier,
+    rateEvolution: Array.from(evoMap.values()).sort((a, b) => a.fecha.localeCompare(b.fecha)),
+    totals: {
+      totalCobradoUsd: Math.round(totalCobradoUsd * 100) / 100,
+      totalCobradoBs: Math.round(totalCobradoBs * 100) / 100,
+      totalCobradoEquivHoyBs,
+      diferenciaVsHoyBs: Math.round((totalCobradoEquivHoyBs - totalCobradoBs) * 100) / 100,
+      totalVendidoUsd: Math.round(totalVendidoUsd * 100) / 100,
+      totalVendidoBs: Math.round(totalVendidoBs * 100) / 100,
+      totalGastadoUsd: Math.round(totalGastadoUsd * 100) / 100,
+      totalGastadoBs: Math.round(totalGastadoBs * 100) / 100
+    }
+  };
+}
+
+export function calculateProfitabilitySeries(state, granularity = 'mes') {
+  const { settings, sales = [], expenses = [], productions = [] } = state;
+  const { cartonesPorCaja } = getEquivalencias(settings);
+  const todayISO = getTodayISO();
+  const buckets = [];
+
+  if (granularity === 'dia') {
+    const base = parseISODate(todayISO);
+    for (let i = 13; i >= 0; i -= 1) {
+      const dt = new Date(base.getFullYear(), base.getMonth(), base.getDate() - i);
+      const iso = formatISODate(dt);
+      buckets.push({
+        key: iso,
+        label: i === 0 ? 'Hoy' : formatShortDateES(iso),
+        start: iso,
+        end: iso
+      });
+    }
+  } else if (granularity === 'semana') {
+    const base = parseISODate(todayISO);
+    const seen = new Set();
+    for (let i = 9; i >= 0; i -= 1) {
+      const dt = new Date(base.getFullYear(), base.getMonth(), base.getDate() - i * 7);
+      const wb = getWeekBounds(formatISODate(dt));
+      if (seen.has(wb.key)) continue;
+      seen.add(wb.key);
+      buckets.push({
+        key: wb.key,
+        label: i === 0 ? 'Esta sem.' : wb.label.split(' ')[0] + ' ' + wb.label.split(' ')[1],
+        fullLabel: wb.label,
+        start: wb.start,
+        end: wb.end
+      });
+    }
+  } else {
+    const base = parseISODate(todayISO);
+    for (let i = 5; i >= 0; i -= 1) {
+      const dt = new Date(base.getFullYear(), base.getMonth() - i, 1);
+      const lastDay = new Date(dt.getFullYear(), dt.getMonth() + 1, 0).getDate();
+      const start = formatISODate(new Date(dt.getFullYear(), dt.getMonth(), 1));
+      const end = formatISODate(new Date(dt.getFullYear(), dt.getMonth(), lastDay));
+      buckets.push({
+        key: `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`,
+        label: `${MONTHS_SHORT[dt.getMonth()]} ${String(dt.getFullYear()).slice(2)}`,
+        fullLabel: `${MONTHS_SHORT[dt.getMonth()]} ${dt.getFullYear()}`,
+        start,
+        end
+      });
+    }
+  }
+
+  const series = buckets.map((b) => {
+    let ingresosUsd = 0;
+    let ingresosBs = 0;
+    let vendidoUsd = 0;
+    let costosUsd = 0;
+    let costosBs = 0;
+    let cartonesVendidos = 0;
+    let cartonesProducidos = 0;
+
+    for (const s of sales) {
+      if (s.fecha && inRange(s.fecha, b.start, b.end)) {
+        vendidoUsd += Number(s.totalVenta) || 0;
+        cartonesVendidos += Number(s.totalCartones) || (
+          s.unidad === 'caja' ? (Number(s.cantidad) || 0) * cartonesPorCaja : (Number(s.cantidad) || 0)
+        );
+      }
+      if (s.estado === 'Pagado') {
+        const payDate = s.fechaCobro || s.fecha;
+        if (payDate && inRange(payDate, b.start, b.end)) {
+          const info = getSaleRateInfo(s, state);
+          ingresosUsd += Number(s.totalVenta) || 0;
+          ingresosBs += info.totalBsCobro;
+        }
+      }
+    }
+
+    for (const e of expenses) {
+      if (e.fecha && inRange(e.fecha, b.start, b.end)) {
+        const info = getExpenseRateInfo(e, state);
+        costosUsd += Number(e.total) || 0;
+        costosBs += info.totalBs;
+      }
+    }
+
+    for (const p of productions) {
+      if (p.fecha && inRange(p.fecha, b.start, b.end)) {
+        for (const t of EGG_TYPES) {
+          const raw = Number(p?.totalCartonesPorTipo?.[t]);
+          cartonesProducidos += !Number.isNaN(raw)
+            ? raw
+            : toCartones(p?.cajas?.[t] || 0, p?.cartones?.[t] || 0, settings);
+        }
+      }
+    }
+
+    const utilidadUsd = ingresosUsd - costosUsd;
+    const utilidadBs = ingresosBs - costosBs;
+    const margenPct = ingresosUsd > 0 ? (utilidadUsd / ingresosUsd) * 100 : (costosUsd > 0 ? -100 : 0);
+
+    return {
+      ...b,
+      ingresosUsd: Math.round(ingresosUsd * 100) / 100,
+      ingresosBs: Math.round(ingresosBs * 100) / 100,
+      vendidoUsd: Math.round(vendidoUsd * 100) / 100,
+      costosUsd: Math.round(costosUsd * 100) / 100,
+      costosBs: Math.round(costosBs * 100) / 100,
+      utilidadUsd: Math.round(utilidadUsd * 100) / 100,
+      utilidadBs: Math.round(utilidadBs * 100) / 100,
+      margenPct: Math.round(margenPct * 10) / 10,
+      cartonesVendidos: Math.round(cartonesVendidos * 100) / 100,
+      cartonesProducidos: Math.round(cartonesProducidos * 100) / 100
+    };
+  });
+
+  const current = series[series.length - 1] || {
+    label: granularity,
+    ingresosUsd: 0,
+    costosUsd: 0,
+    utilidadUsd: 0,
+    margenPct: 0
+  };
+
+  return { granularity, series, current };
 }

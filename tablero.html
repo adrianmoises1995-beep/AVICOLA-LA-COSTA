@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0F172A" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="description" content="Tablero ejecutivo interactivo de Granja Avícola La Costa: inventario USD/Bs, cobranzas históricas por tasa, insumos, rentabilidad y punto de equilibrio." />
+  <title>Tablero Ejecutivo — Granja Avícola La Costa</title>
+
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./assets/icons/icon.svg" />
+  <link rel="apple-touch-icon" href="./assets/icons/apple-touch-icon.png" />
+  <link rel="stylesheet" href="./css/styles.css" />
+
+  <!-- SheetJS para exportación real a Excel (.xlsx) -->
+  <script defer src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+</head>
+<body class="dashboard-body is-locked">
+  <div id="auth-screen"></div>
+
+  <header class="dash-header">
+    <div class="dash-header-inner">
+      <div class="brand">
+        <span class="brand-logo" aria-hidden="true">📈</span>
+        <div>
+          <h1 id="dash-farm-name">Tablero Ejecutivo — Avícola La Costa</h1>
+          <p id="dash-farm-sub" class="dash-brand-sub">Panel gerencial interactivo en tiempo real</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <span id="sync-status-badge" class="sync-badge sync-local">📱 Modo Local</span>
+        <button type="button" id="btn-dash-notifications" class="btn-header-pill btn-header-notif" title="Notificaciones de pedidos y pagos">
+          🔔 <span id="dash-notif-badge" class="notif-badge" hidden>0</span>
+        </button>
+        <button type="button" id="btn-dash-excel" class="btn-header-pill" title="Descargar Excel (.xlsx)">📊 Excel</button>
+        <a href="./index.html" class="btn-header-pill btn-dash-back" title="Volver a la aplicación">← Volver a la App</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="dashboard-main" class="dash-main">
+    <div class="loading-box">Cargando tablero ejecutivo...</div>
+  </main>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  <div id="modal-root"></div>
+
+  <script type="module" src="./js/dashboard-app.js"></script>
+</body>
+</html>

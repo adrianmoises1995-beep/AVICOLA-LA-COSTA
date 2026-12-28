@@ -11,6 +11,7 @@ import {
   getTotalMortality,
   getProductionPeriodInfo,
   getWeekBounds,
+  getExpenseRateInfo,
   splitCajasYCartones,
   toCartones,
   formatCajasYCartones,
@@ -41,7 +42,7 @@ import {
   unifyGalpones,
   openMortalityModal
 } from './galpon-modals.js';
-import { escapeHtml, formatMoney, formatBs, formatNumber, showToast, openModal, closeModal } from './ui-helpers.js';
+import { escapeHtml, formatMoney, formatBs, formatBsAmount, formatRate, formatNumber, showToast, openModal, closeModal } from './ui-helpers.js';
 
 export function renderProduccionView(container, state, uiState) {
   const { settings, productions, mortalities = [], losses = [] } = state;
@@ -1098,7 +1099,9 @@ export function renderInsumosView(container, state, uiState) {
         <p class="empty-state">No hay compras o gastos registrados todavía.</p>
       ` : `
         <div class="list-stack">
-          ${sortedExpenses.slice(0, 25).map((e) => `
+          ${sortedExpenses.slice(0, 25).map((e) => {
+            const eRate = getExpenseRateInfo(e, state);
+            return `
             <div class="list-item">
               <div class="list-item-main">
                 <div class="list-title">
@@ -1112,13 +1115,19 @@ export function renderInsumosView(container, state, uiState) {
                     ? ` · ${formatNumber(e.cantidad, 1)} u. x ${formatMoney(e.costoUnitario, settings)}`
                     : (e.categoria === 'Mano de obra' ? ` · Cobertura: ${Number(e.diasCobertura) || ((Number(e.total) || 0) < 100 ? 7 : 30)} días` : '')}
                 </div>
+                ${eRate.tasa > 0 ? `
+                  <div class="rate-line-strip">
+                    <span class="rate-pill">Tasa: <strong>${formatRate(eRate.tasa)}</strong> → <strong>${formatBsAmount(eRate.totalBs)}</strong>${eRate.exact ? '' : ' <small>(ref.)</small>'}</span>
+                  </div>
+                ` : ''}
               </div>
               <div class="inline-mini-actions">
                 <button type="button" class="btn btn-secondary btn-sm" data-edit-exp="${escapeHtml(e.id)}" title="Editar compra o gasto">✏️ Editar</button>
                 <button type="button" class="btn btn-ghost-danger btn-sm" data-del-exp="${escapeHtml(e.id)}" title="Eliminar gasto">🗑️</button>
               </div>
             </div>
-          `).join('')}
+            `;
+          }).join('')}
         </div>
       `}
     </section>

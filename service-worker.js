@@ -1,8 +1,10 @@
-const CACHE_NAME = 'avicola-la-costa-v1.17.0';
+const CACHE_NAME = 'avicola-la-costa-v1.18.0';
 
 const APP_SHELL = [
   './',
   './index.html',
+  './tablero.html',
+  './pedir.html',
   './manifest.json',
   './css/styles.css',
   './js/firebase-env.js',
@@ -11,6 +13,7 @@ const APP_SHELL = [
   './js/auth-ui.js',
   './js/store.js',
   './js/audit-ui.js',
+  './js/notifications-ui.js',
   './js/calculations.js',
   './js/galpon-modals.js',
   './js/excel-export.js',
@@ -18,6 +21,8 @@ const APP_SHELL = [
   './js/views-campo.js',
   './js/views-admin.js',
   './js/views-stats.js',
+  './js/views-dashboard.js',
+  './js/dashboard-app.js',
   './js/views-config.js',
   './js/app.js',
   './assets/icons/icon.svg',

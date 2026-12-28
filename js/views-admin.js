@@ -1,4 +1,5 @@
 import { store, EGG_TYPES } from './store.js';
+import { FARM_ID } from './firebase-config.js';
 import {
   calculateInventory,
   calculateSupplyInventory,
@@ -6,6 +7,8 @@ import {
   calculateClientBalances,
   calculateCashFlow,
   calculateBreakEven,
+  calculateRateLinesReport,
+  getSaleRateInfo,
   getEquivalencias,
   getTotalAves,
   formatCajasYCartones,
@@ -17,11 +20,15 @@ import {
   escapeHtml,
   formatMoney,
   formatBs,
+  formatBsAmount,
+  formatRate,
   formatNumber,
+  compressImageFileToDataUrl,
   showToast,
   openModal,
   closeModal
 } from './ui-helpers.js';
+import { openProofViewerModal } from './notifications-ui.js';
 
 function normalizeWhatsAppPhone(phone) {
   const digits = String(phone || '').replace(/\D/g, '');
@@ -44,11 +51,42 @@ function buildCatalogOrderUrl(client = null) {
     ? window.location.origin
     : 'https://avicola-leo.vercel.app';
   const url = new URL('/pedir.html', origin);
+  if (FARM_ID && FARM_ID !== 'avicola-leo') {
+    url.searchParams.set('farm', FARM_ID);
+  }
   if (client?.nombre && client.nombre !== 'Cliente General') {
     url.searchParams.set('nombre', client.nombre);
   }
   if (client?.telefono) {
     url.searchParams.set('tel', client.telefono);
+  }
+  return url.toString();
+}
+
+function buildPaymentLinkUrl({ sale = null, client = null, montoUsd = 0 } = {}) {
+  const origin = typeof window !== 'undefined' && window.location?.origin?.startsWith('http')
+    ? window.location.origin
+    : 'https://avicola-leo.vercel.app';
+  const url = new URL('/pedir.html', origin);
+  url.searchParams.set('mode', 'pago');
+  if (FARM_ID && FARM_ID !== 'avicola-leo') {
+    url.searchParams.set('farm', FARM_ID);
+  }
+  if (sale?.id) {
+    url.searchParams.set('sale', sale.id);
+  } else if (client?.id && !client.isAdHoc) {
+    url.searchParams.set('cliente', client.id);
+  }
+  const nombre = sale?.clienteNombre || client?.nombre || '';
+  if (nombre && nombre !== 'Cliente General' && nombre !== 'Venta Mostrador') {
+    url.searchParams.set('nombre', nombre);
+  }
+  if (client?.telefono) {
+    url.searchParams.set('tel', client.telefono);
+  }
+  const monto = Number(montoUsd) || Number(sale?.totalVenta) || Number(client?.saldoPendiente) || 0;
+  if (monto > 0) {
+    url.searchParams.set('monto', monto.toFixed(2));
   }
   return url.toString();
 }
@@ -116,25 +154,35 @@ function buildCatalogWhatsAppMessage(state, client = null) {
   ].join('\n');
 }
 
-function buildSaleWhatsAppMessage(sale, settings) {
+function buildSaleWhatsAppMessage(sale, settings, client = null) {
   const nombre = sale.clienteNombre || 'Cliente';
+  const tasaHoy = Number(settings?.tasaBCV) || 0;
   const statusLine = sale.estado === 'Pagado'
     ? `Estado: Pagado ✅${sale.fechaCobro ? ` el ${formatShortDateES(sale.fechaCobro)}` : ''}`
     : `Estado: Pendiente por pagar ⏳`;
   const pmLines = sale.estado === 'Pagado' ? [] : formatPagoMovilLines(settings);
+  const payLinkLines = sale.estado === 'Pagado'
+    ? []
+    : [
+        ``,
+        `🔗 *Enlace para reportar tu pago (referencia o foto opcional):*`,
+        buildPaymentLinkUrl({ sale, client, montoUsd: sale.totalVenta })
+      ];
   return [
     `🥚 *${settings?.nombreGranja || 'Granja Avícola La Costa'}*`,
     `Hola ${nombre}, te comparto el detalle de tu pedido:`,
     `• Fecha: ${formatShortDateES(sale.fecha)}`,
     `• Producto: ${sale.cantidad} ${sale.unidad}(s) Huevo Tipo ${sale.tipoHuevo} (${formatNumber(sale.totalCartones, 1)} cart.)`,
-    `• Total: *${formatMoney(sale.totalVenta, settings)}*`,
+    `• Total: *${formatMoney(sale.totalVenta, settings)}*${tasaHoy > 0 && sale.estado !== 'Pagado' ? ` (Ref. hoy: ${formatBs(sale.totalVenta, tasaHoy)} @ ${formatRate(tasaHoy)})` : ''}`,
     `• ${statusLine}`,
     ...pmLines,
+    ...payLinkLines,
     `¡Gracias por tu compra!`
   ].join('\n');
 }
 
 function buildDebtorWhatsAppMessage(debtor, settings) {
+  const tasaHoy = Number(settings?.tasaBCV) || 0;
   const pendingLines = (debtor.ventas || [])
     .filter((v) => v.estado !== 'Pagado')
     .slice(0, 6)
@@ -143,8 +191,11 @@ function buildDebtorWhatsAppMessage(debtor, settings) {
     `🥚 *${settings?.nombreGranja || 'Granja Avícola La Costa'}*`,
     `Hola ${debtor.nombre}, te enviamos tu estado de cuenta:`,
     ...pendingLines,
-    `*Saldo total pendiente: ${formatMoney(debtor.saldoPendiente, settings)}*`,
+    `*Saldo total pendiente: ${formatMoney(debtor.saldoPendiente, settings)}*${tasaHoy > 0 ? ` (Ref. hoy: ${formatBs(debtor.saldoPendiente, tasaHoy)} @ ${formatRate(tasaHoy)})` : ''}`,
     ...formatPagoMovilLines(settings),
+    ``,
+    `🔗 *Reporta tu pago / comprobante aquí:*`,
+    buildPaymentLinkUrl({ client: debtor, montoUsd: debtor.saldoPendiente }),
     `Quedamos atentos. ¡Muchas gracias!`
   ].join('\n');
 }
@@ -188,14 +239,144 @@ function buildWeeklyExecutiveReport(state) {
   ].join('\n');
 }
 
+function openCollectPaymentModal(sale, state) {
+  if (!sale) return;
+  const { settings } = state;
+  const rInfo = getSaleRateInfo(sale, state);
+  const todayISO = getTodayISO();
+  const defaultRate = Math.round((Number(settings?.tasaBCV) || rInfo.tasaVenta || 0) * 100) / 100;
+  const totalUsd = Number(sale.totalVenta) || 0;
+  let proofDataUrl = sale.comprobantePago || '';
+
+  openModal(`Registrar Cobro — ${sale.clienteNombre || 'Cliente'}`, `
+    <form id="modal-collect-form" class="modal-form">
+      <div class="sync-info-box">
+        <div><strong>Venta:</strong> ${formatShortDateES(sale.fecha)} · ${sale.cantidad} ${sale.unidad}(s) Tipo ${escapeHtml(sale.tipoHuevo)}</div>
+        <div><strong>Total USD:</strong> ${formatMoney(totalUsd, settings)}</div>
+        <div class="small muted">Tasa día de venta: <strong>${formatRate(rInfo.tasaVenta)}</strong> → ${formatBsAmount(rInfo.totalBsVenta)}</div>
+      </div>
+
+      <div class="form-row-2">
+        <label class="field">
+          <span>Fecha de cobro</span>
+          <input type="date" id="mc-pay-fecha" value="${todayISO}" required />
+        </label>
+        <label class="field">
+          <span>Tasa BCV cobro (Bs. / USD)</span>
+          <input type="number" id="mc-pay-tasa" min="0.01" step="any" inputmode="decimal" value="${defaultRate}" required />
+        </label>
+      </div>
+
+      <div class="live-summary-bar">
+        <div>
+          <span class="muted small">Monto cobrado (Bs.)</span>
+          <strong id="mc-pay-bs-total">${formatBs(totalUsd, defaultRate)}</strong>
+        </div>
+        <div class="text-right">
+          <span class="muted small">Dif. vs día de venta</span>
+          <strong id="mc-pay-diff-bs">${(() => {
+            const diff = (totalUsd * defaultRate) - rInfo.totalBsVenta;
+            return `${diff >= 0 ? '+' : ''}${formatBsAmount(diff)}`;
+          })()}</strong>
+        </div>
+      </div>
+
+      <div class="form-row-2">
+        <label class="field">
+          <span>N° de referencia (opcional)</span>
+          <input type="text" id="mc-pay-ref" maxlength="60" value="${escapeHtml(sale.referenciaPago || '')}" placeholder="Ej: 00458912" />
+        </label>
+        <div class="field">
+          <span>Comprobante (opcional)</span>
+          <label class="btn btn-secondary btn-block btn-file" style="min-height:46px;justify-content:center;">
+            <span id="mc-pay-photo-lbl">${proofDataUrl ? '🔄 Cambiar foto' : '📷 Subir foto'}</span>
+            <input type="file" id="mc-pay-photo" accept="image/*" hidden />
+          </label>
+        </div>
+      </div>
+
+      <div id="mc-pay-preview-box" style="${proofDataUrl ? '' : 'display:none;'}">
+        <div class="proof-preview-wrap">
+          <img id="mc-pay-preview-img" src="${proofDataUrl}" alt="Comprobante" class="proof-preview-thumb" />
+          <button type="button" class="btn btn-ghost-danger btn-xs" id="mc-pay-clear-photo">✕ Quitar foto</button>
+        </div>
+      </div>
+
+      <label class="field">
+        <span>Nota de cobro (opcional)</span>
+        <input type="text" id="mc-pay-notas" maxlength="200" placeholder="Ej: Pago móvil Banco Caribe" />
+      </label>
+
+      <button type="submit" class="btn btn-pay btn-lg btn-block">✅ Confirmar Cobro y Guardar Tasa</button>
+    </form>
+  `, (sheet) => {
+    const tasaInp = sheet.querySelector('#mc-pay-tasa');
+    const bsOut = sheet.querySelector('#mc-pay-bs-total');
+    const diffOut = sheet.querySelector('#mc-pay-diff-bs');
+    const updatePreview = () => {
+      const rate = Number(tasaInp?.value) || 0;
+      if (bsOut) bsOut.textContent = formatBs(totalUsd, rate);
+      if (diffOut) {
+        const diff = (totalUsd * rate) - rInfo.totalBsVenta;
+        diffOut.textContent = `${diff >= 0 ? '+' : ''}${formatBsAmount(diff)}`;
+        diffOut.className = diff >= 0 ? 'text-green' : 'text-red';
+      }
+    };
+    tasaInp?.addEventListener('input', updatePreview);
+
+    sheet.querySelector('#mc-pay-photo')?.addEventListener('change', async (ev) => {
+      const file = ev.target.files?.[0];
+      if (!file) return;
+      try {
+        proofDataUrl = await compressImageFileToDataUrl(file);
+        const img = sheet.querySelector('#mc-pay-preview-img');
+        const box = sheet.querySelector('#mc-pay-preview-box');
+        const lbl = sheet.querySelector('#mc-pay-photo-lbl');
+        if (img) img.src = proofDataUrl;
+        if (box) box.style.display = '';
+        if (lbl) lbl.textContent = '🔄 Cambiar foto';
+      } catch (err) {
+        showToast(err.message || 'No se pudo cargar la foto', 'warning');
+      }
+    });
+
+    sheet.querySelector('#mc-pay-clear-photo')?.addEventListener('click', () => {
+      proofDataUrl = '';
+      const box = sheet.querySelector('#mc-pay-preview-box');
+      const lbl = sheet.querySelector('#mc-pay-photo-lbl');
+      if (box) box.style.display = 'none';
+      if (lbl) lbl.textContent = '📷 Subir foto';
+    });
+
+    sheet.querySelector('#modal-collect-form')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const fechaCobro = sheet.querySelector('#mc-pay-fecha')?.value || todayISO;
+      const tasaCobro = Number(sheet.querySelector('#mc-pay-tasa')?.value) || defaultRate;
+      const referenciaPago = sheet.querySelector('#mc-pay-ref')?.value || '';
+      const notasPago = sheet.querySelector('#mc-pay-notas')?.value || '';
+      await store.markSalePaid(sale.id, fechaCobro, {
+        tasaCobro,
+        referenciaPago,
+        comprobantePago: proofDataUrl,
+        notasPago
+      });
+      closeModal();
+      showToast(`¡Cobro registrado! ${formatMoney(totalUsd, settings)} (${formatBs(totalUsd, tasaCobro)} @ ${formatRate(tasaCobro)})`);
+    });
+  });
+}
+
 export function renderVentasView(container, state, uiState) {
-  const { settings, sales, clients, orders = [] } = state;
+  const { settings, sales, clients, orders = [], paymentReports = [] } = state;
   const inv = calculateInventory(state);
   const eq = getEquivalencias(settings);
   const { clientesConSaldo, totalPorCobrar, totalCobrado } = calculateClientBalances(clients, sales);
   const todayISO = getTodayISO();
   const pendingOrders = [...orders]
     .filter((o) => o.estado === 'Nuevo')
+    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  const pendingPayments = [...paymentReports]
+    .filter((p) => p.estado === 'Pendiente')
     .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 
   if (!uiState.saleSubTab) uiState.saleSubTab = 'despacho'; // 'despacho' | 'clientes'
@@ -232,7 +413,9 @@ export function renderVentasView(container, state, uiState) {
       if (uiState.salesFilter === 'Pagado' && s.estado !== 'Pagado') return false;
       if (uiState.salesSearch.trim()) {
         const q = uiState.salesSearch.trim().toLowerCase();
-        return (s.clienteNombre || '').toLowerCase().includes(q) || (s.tipoHuevo || '').toLowerCase().includes(q);
+        return (s.clienteNombre || '').toLowerCase().includes(q) ||
+          (s.tipoHuevo || '').toLowerCase().includes(q) ||
+          (s.referenciaPago || '').toLowerCase().includes(q);
       }
       return true;
     })
@@ -241,9 +424,9 @@ export function renderVentasView(container, state, uiState) {
   container.innerHTML = `
     <div class="kpi-strip-2">
       <div class="kpi-mini kpi-amber">
-        <span class="muted small">⏳ Por Cobrar (Me deben)</span>
+        <span class="muted small">⏳ Por Cobrar (Tasa hoy ${formatRate(defaultBcv)})</span>
         <strong>${formatMoney(totalPorCobrar, settings)}</strong>
-        <small>${pendingCount} venta(s) pendiente(s)</small>
+        <small>${defaultBcv > 0 ? `${formatBs(totalPorCobrar, defaultBcv)} · ` : ''}${pendingCount} venta(s) pend.</small>
       </div>
       <div class="kpi-mini kpi-green">
         <span class="muted small">✅ Total Cobrado (Histórico)</span>
@@ -254,7 +437,7 @@ export function renderVentasView(container, state, uiState) {
 
     <div class="segmented-pills two-cols">
       <button type="button" class="seg-btn ${uiState.saleSubTab === 'despacho' ? 'active' : ''}" data-sale-subtab="despacho">
-        <strong>🚚 Despachos y Cobros</strong>
+        <strong>🚚 Despachos y Cobros${pendingOrders.length + pendingPayments.length > 0 ? ` (${pendingOrders.length + pendingPayments.length})` : ''}</strong>
       </button>
       <button type="button" class="seg-btn ${uiState.saleSubTab === 'clientes' ? 'active' : ''}" data-sale-subtab="clientes">
         <strong>👥 Clientes (${clientesConSaldo.length})</strong>
@@ -262,6 +445,45 @@ export function renderVentasView(container, state, uiState) {
     </div>
 
     ${uiState.saleSubTab === 'despacho' ? `
+      ${pendingPayments.length > 0 ? `
+        <section class="card" style="border:2px solid var(--green, #047857);">
+          <div class="card-head">
+            <div>
+              <h2>💳 Pagos Reportados por Clientes (${pendingPayments.length})</h2>
+              <p class="muted">Verifica referencia / comprobante y confirma para marcar como pagado</p>
+            </div>
+            <span class="badge badge-green">${pendingPayments.length} por confirmar</span>
+          </div>
+          <div class="list-stack">
+            ${pendingPayments.map((pay) => `
+              <div class="order-card" style="border-left:4px solid var(--green);">
+                <div class="client-top">
+                  <div>
+                    <strong class="client-name">${escapeHtml(pay.clienteNombre)}</strong>
+                    ${pay.clienteTelefono ? `<div class="small muted">📱 ${escapeHtml(pay.clienteTelefono)}</div>` : ''}
+                    ${pay.saleResumen ? `<div class="small muted">Venta: ${escapeHtml(pay.saleResumen)}</div>` : ''}
+                  </div>
+                  <div class="text-right">
+                    <strong class="text-green">${formatMoney(pay.montoUsd, settings)}</strong>
+                    ${pay.tasaBCV > 0 ? `<div class="small muted">${formatBsAmount(pay.montoBs || (pay.montoUsd * pay.tasaBCV))} · @ ${formatRate(pay.tasaBCV)}</div>` : ''}
+                    <div class="small muted">${formatShortDateES(pay.fecha)}</div>
+                  </div>
+                </div>
+                <div class="small mt-xs" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                  ${pay.referenciaPago ? `<span class="badge badge-green">Ref: ${escapeHtml(pay.referenciaPago)}</span>` : '<span class="badge badge-neutral">Sin referencia</span>'}
+                  ${pay.comprobantePago ? `<button type="button" class="btn btn-secondary btn-xs" data-view-payment-proof="${escapeHtml(pay.id)}">🖼️ Ver comprobante</button>` : ''}
+                </div>
+                ${pay.notas ? `<div class="list-note">📝 ${escapeHtml(pay.notas)}</div>` : ''}
+                <div class="order-actions">
+                  <button type="button" class="btn btn-pay btn-sm" data-confirm-payment-report="${escapeHtml(pay.id)}">✅ Confirmar Cobro</button>
+                  <button type="button" class="btn btn-ghost-danger btn-sm" data-dismiss-payment-report="${escapeHtml(pay.id)}" title="Descartar aviso">✕ Descartar</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </section>
+      ` : ''}
+
       ${pendingOrders.length > 0 ? `
         <section class="card" style="border:2px solid var(--amber, #d97706);">
           <div class="card-head">
@@ -287,7 +509,14 @@ export function renderVentasView(container, state, uiState) {
                 <div class="list-sub">
                   ${(ord.items || []).map((it) => `<strong>${it.cantidad} ${it.unidad}(s) Tipo ${escapeHtml(it.tipoHuevo)}</strong>`).join(' + ')}
                   · <strong>${formatMoney(ord.totalVenta, settings)}</strong>
+                  ${ord.tasaBCV > 0 ? ` · <span class="muted">${formatBsAmount(ord.totalBs || (ord.totalVenta * ord.tasaBCV))} (@ ${formatRate(ord.tasaBCV)})</span>` : ''}
                 </div>
+                ${(ord.referenciaPago || ord.comprobantePago) ? `
+                  <div class="small mt-xs" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                    ${ord.referenciaPago ? `<span class="badge badge-green">Ref: ${escapeHtml(ord.referenciaPago)}</span>` : ''}
+                    ${ord.comprobantePago ? `<button type="button" class="btn btn-secondary btn-xs" data-view-order-proof="${escapeHtml(ord.id)}">🖼️ Ver comprobante</button>` : ''}
+                  </div>
+                ` : ''}
                 ${ord.notas ? `<div class="list-note">📝 ${escapeHtml(ord.notas)}</div>` : ''}
                 <div class="order-actions">
                   <button type="button" class="btn btn-primary btn-sm" data-dispatch-order="${escapeHtml(ord.id)}" data-dispatch-estado="Pendiente">✅ Despachar (Fiado)</button>
@@ -376,10 +605,19 @@ export function renderVentasView(container, state, uiState) {
             </label>
           </div>
 
-          <label class="field">
-            <span>Nota / Detalle (opcional)</span>
-            <input type="text" id="sale-notas" placeholder="Ej: Entregado en tienda, pago móvil" value="${escapeHtml(uiState.saleNotas || '')}" />
-          </label>
+          <div class="form-row-2">
+            <label class="field">
+              <span>Nota / Detalle (opcional)</span>
+              <input type="text" id="sale-notas" placeholder="Ej: Entregado en tienda, pago móvil" value="${escapeHtml(uiState.saleNotas || '')}" />
+            </label>
+            <div class="field">
+              <div class="field-head-inline">
+                <span>Tasa BCV del día (Bs. / USD)</span>
+                <button type="button" class="btn btn-secondary btn-xs" id="btn-sale-refresh-bcv">🔄 BCV</button>
+              </div>
+              <input type="number" id="sale-tasa-bcv" min="0.01" step="any" inputmode="decimal" value="${tasaActual}" required />
+            </div>
+          </div>
 
           <div class="stock-guard ${stockRestanteCartones < 0 ? 'guard-warn' : 'guard-ok'}" id="sale-stock-guard">
             <div>
@@ -391,6 +629,7 @@ export function renderVentasView(container, state, uiState) {
             <div class="text-right">
               <span class="small muted">Total Venta</span>
               <div class="total-big" id="sale-total-display">${formatMoney(totalVentaCalc, settings)}</div>
+              <div class="small muted" id="sale-total-bs-display">${tasaActual > 0 ? formatBs(totalVentaCalc, tasaActual) : ''}</div>
             </div>
           </div>
 
@@ -453,7 +692,10 @@ export function renderVentasView(container, state, uiState) {
           <p class="empty-state">No hay ventas en este filtro.</p>
         ` : `
           <div class="list-stack">
-            ${filteredSales.slice(0, 40).map((s) => `
+            ${filteredSales.slice(0, 40).map((s) => {
+              const rInfo = getSaleRateInfo(s, state);
+              const rateChangedOnPay = s.estado === 'Pagado' && rInfo.tasaCobro > 0 && rInfo.tasaVenta > 0 && Math.abs(rInfo.tasaCobro - rInfo.tasaVenta) >= 0.01;
+              return `
               <div class="list-item sale-item ${s.estado === 'Pagado' ? 'sale-paid' : 'sale-pending'}">
                 <div class="list-item-main">
                   <div class="list-title">
@@ -461,24 +703,42 @@ export function renderVentasView(container, state, uiState) {
                     <span class="badge ${s.estado === 'Pagado' ? 'badge-green' : 'badge-amber'}">
                       ${s.estado === 'Pagado' ? '✅ Pagado' : '⏳ Pendiente'}
                     </span>
+                    ${s.referenciaPago ? `<span class="badge badge-neutral">Ref: ${escapeHtml(s.referenciaPago)}</span>` : ''}
                   </div>
                   <div class="list-sub">
                     ${formatShortDateES(s.fecha)} · <strong>${s.cantidad} ${s.unidad}(s)</strong> Tipo ${s.tipoHuevo} (${formatNumber(s.totalCartones, 1)} cart.) · <strong>${formatMoney(s.totalVenta, settings)}</strong>
                   </div>
-                  ${s.estado === 'Pagado' && s.fechaCobro ? `<div class="list-note text-green">Cobrado el ${formatShortDateES(s.fechaCobro)}</div>` : ''}
+                  <div class="rate-line-strip">
+                    <span class="rate-pill">
+                      Venta: <strong>${formatRate(rInfo.tasaVenta)}</strong> → <strong>${formatBsAmount(rInfo.totalBsVenta)}</strong>${rInfo.exactVenta ? '' : ' <small>(ref.)</small>'}
+                    </span>
+                    ${s.estado === 'Pagado' ? `
+                      <span class="rate-pill rate-pill-paid">
+                        Cobrado${s.fechaCobro ? ` ${formatShortDateES(s.fechaCobro)}` : ''}: <strong>${formatRate(rInfo.tasaCobro)}</strong> → <strong>${formatBsAmount(rInfo.totalBsCobro)}</strong>
+                        ${rateChangedOnPay ? ` <small class="${rInfo.diffBs >= 0 ? 'text-green' : 'text-red'}">(${rInfo.diffBs >= 0 ? '+' : ''}${formatBsAmount(rInfo.diffBs)})</small>` : ''}
+                      </span>
+                    ` : (defaultBcv > 0 && rInfo.tasaVenta > 0 && Math.abs(defaultBcv - rInfo.tasaVenta) >= 0.01 ? `
+                      <span class="rate-pill rate-pill-today">
+                        Hoy (${formatRate(defaultBcv)}): <strong>${formatBs(s.totalVenta, defaultBcv)}</strong>
+                      </span>
+                    ` : '')}
+                  </div>
                   ${s.notas ? `<div class="list-note">📝 ${escapeHtml(s.notas)}</div>` : ''}
+                  ${s.comprobantePago ? `<div class="mt-xs"><button type="button" class="btn btn-secondary btn-xs" data-view-sale-proof="${escapeHtml(s.id)}">🖼️ Ver comprobante</button></div>` : ''}
                 </div>
                 <div class="list-actions">
                   ${s.estado !== 'Pagado' ? `
                     <button type="button" class="btn btn-pay" data-pay-sale="${escapeHtml(s.id)}">
                       💰 Pagar
                     </button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-link-sale="${escapeHtml(s.id)}" title="Copiar link de cobro">🔗 Link</button>
                   ` : ''}
                   <button type="button" class="btn btn-secondary btn-sm" data-wa-sale="${escapeHtml(s.id)}" title="Enviar nota / cobro por WhatsApp">📲 WA</button>
                   <button type="button" class="btn btn-ghost-danger btn-sm" data-del-sale="${escapeHtml(s.id)}" title="Eliminar venta">🗑️</button>
                 </div>
               </div>
-            `).join('')}
+              `;
+            }).join('')}
           </div>
         `}
       </section>
@@ -657,13 +917,104 @@ export function renderVentasView(container, state, uiState) {
     });
   });
 
+  // Payment report actions
+  container.querySelectorAll('[data-view-payment-proof]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const snap = store.getSnapshot();
+      const pay = (snap.paymentReports || []).find((p) => p.id === btn.dataset.viewPaymentProof);
+      if (!pay?.comprobantePago) return;
+      const meta = `<strong>${escapeHtml(pay.clienteNombre)}</strong> · ${formatMoney(pay.montoUsd, snap.settings)}${pay.tasaBCV > 0 ? ` (${formatBsAmount(pay.montoBs || (pay.montoUsd * pay.tasaBCV))} @ ${formatRate(pay.tasaBCV)})` : ''}${pay.referenciaPago ? ` · Ref: <strong>${escapeHtml(pay.referenciaPago)}</strong>` : ''}`;
+      openProofViewerModal('Comprobante de Pago Reportado', pay.comprobantePago, meta);
+    });
+  });
+
+  container.querySelectorAll('[data-confirm-payment-report]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const snap = store.getSnapshot();
+      const pay = (snap.paymentReports || []).find((p) => p.id === btn.dataset.confirmPaymentReport);
+      if (!pay) return;
+      await store.confirmPaymentReport(pay.id);
+      showToast(`✅ Pago confirmado de ${pay.clienteNombre} (${formatMoney(pay.montoUsd, snap.settings)})`);
+    });
+  });
+
+  container.querySelectorAll('[data-dismiss-payment-report]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (confirm('¿Descartar este reporte de pago?')) {
+        await store.dismissPaymentReport(btn.dataset.dismissPaymentReport);
+        showToast('Reporte de pago descartado');
+      }
+    });
+  });
+
+  container.querySelectorAll('[data-view-order-proof]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const snap = store.getSnapshot();
+      const ord = (snap.orders || []).find((o) => o.id === btn.dataset.viewOrderProof);
+      if (!ord?.comprobantePago) return;
+      const meta = `<strong>${escapeHtml(ord.clienteNombre)}</strong> · Pedido ${formatMoney(ord.totalVenta, snap.settings)}${ord.referenciaPago ? ` · Ref: <strong>${escapeHtml(ord.referenciaPago)}</strong>` : ''}`;
+      openProofViewerModal('Comprobante del Pedido', ord.comprobantePago, meta);
+    });
+  });
+
+  container.querySelectorAll('[data-view-sale-proof]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const snap = store.getSnapshot();
+      const s = (snap.sales || []).find((x) => x.id === btn.dataset.viewSaleProof);
+      if (!s?.comprobantePago) return;
+      const meta = `<strong>${escapeHtml(s.clienteNombre)}</strong> · ${formatMoney(s.totalVenta, snap.settings)}${s.referenciaPago ? ` · Ref: <strong>${escapeHtml(s.referenciaPago)}</strong>` : ''}`;
+      openProofViewerModal('Comprobante de Venta / Cobro', s.comprobantePago, meta);
+    });
+  });
+
+  container.querySelectorAll('[data-link-sale]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const snap = store.getSnapshot();
+      const s = (snap.sales || []).find((x) => x.id === btn.dataset.linkSale);
+      if (!s) return;
+      const matchedClient = clientesConSaldo.find((c) => c.id === s.clienteId || c.nombre === s.clienteNombre);
+      const link = buildPaymentLinkUrl({ sale: s, client: matchedClient, montoUsd: s.totalVenta });
+      openModal('🔗 Link de Cobro / Reportar Pago', `
+        <div class="list-stack">
+          <p class="small muted">Comparte este enlace con <strong>${escapeHtml(s.clienteNombre || 'el cliente')}</strong> para que envíe su número de referencia y foto de pago (opcional) directo a tu app.</p>
+          <div class="sync-info-box">
+            <div><strong>Monto:</strong> ${formatMoney(s.totalVenta, snap.settings)} ${defaultBcv > 0 ? `(${formatBs(s.totalVenta, defaultBcv)} @ ${formatRate(defaultBcv)})` : ''}</div>
+          </div>
+          <label class="field">
+            <span>Enlace de cobro</span>
+            <input type="text" readonly value="${escapeHtml(link)}" id="pay-link-copy-input" />
+          </label>
+          <div class="form-row-2">
+            <button type="button" class="btn btn-secondary btn-block" id="btn-copy-sale-paylink">📋 Copiar Link</button>
+            <button type="button" class="btn btn-primary btn-block" id="btn-wa-sale-paylink">📲 Enviar por WA</button>
+          </div>
+        </div>
+      `, (sheet) => {
+        sheet.querySelector('#btn-copy-sale-paylink')?.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(link);
+            showToast('Link de cobro copiado');
+          } catch {
+            sheet.querySelector('#pay-link-copy-input')?.select();
+            document.execCommand?.('copy');
+            showToast('Link copiado');
+          }
+        });
+        sheet.querySelector('#btn-wa-sale-paylink')?.addEventListener('click', () => {
+          const msg = buildSaleWhatsAppMessage(s, snap.settings, matchedClient);
+          openWhatsAppMessage(matchedClient?.telefono || '', msg);
+        });
+      });
+    });
+  });
+
   container.querySelectorAll('[data-dispatch-order]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const snap = store.getSnapshot();
       const ord = (snap.orders || []).find((o) => o.id === btn.dataset.dispatchOrder);
       if (!ord) return;
       const estado = btn.dataset.dispatchEstado === 'Pagado' ? 'Pagado' : 'Pendiente';
-      const tasaSold = Number(snap.settings?.tasaBCV) || Number(ord.tasaBCV) || 0;
+      const tasaSold = Number(ord.tasaBCV) || Number(snap.settings?.tasaBCV) || 0;
 
       // Buscar o guardar cliente sin duplicar
       let matchedClient = ord.clienteId
@@ -701,6 +1052,10 @@ export function renderVentasView(container, state, uiState) {
           totalVenta: totVenta,
           tasaBCV: tasaSold,
           totalBs: tasaSold > 0 ? Math.round(totVenta * tasaSold * 100) / 100 : 0,
+          tasaCobro: estado === 'Pagado' ? tasaSold : null,
+          totalBsCobrado: estado === 'Pagado' && tasaSold > 0 ? Math.round(totVenta * tasaSold * 100) / 100 : null,
+          referenciaPago: ord.referenciaPago || '',
+          comprobantePago: ord.comprobantePago || '',
           estado,
           fechaCobro: estado === 'Pagado' ? fechaDisp : null,
           notas: ord.notas ? `Pedido web: ${ord.notas}` : 'Pedido desde catálogo web'
@@ -786,9 +1141,12 @@ export function renderVentasView(container, state, uiState) {
   const updateSaleLiveUI = () => {
     const qty = Number(uiState.saleCantidad) || 0;
     const price = Number(uiState.salePrecioManual) || 0;
+    const rate = Number(uiState.saleTasaBCV) || defaultBcv;
     const totalUsd = qty * price;
     const totalEl = container.querySelector('#sale-total-display');
     if (totalEl) totalEl.textContent = formatMoney(totalUsd, settings);
+    const totalBsEl = container.querySelector('#sale-total-bs-display');
+    if (totalBsEl) totalBsEl.textContent = rate > 0 ? formatBs(totalUsd, rate) : '';
     const cartSold = uiState.saleUnidad === 'caja' ? qty * eq.cartonesPorCaja : qty;
     const rem = Math.round((stockTipoCartones - cartSold) * 100) / 100;
     const remEl = container.querySelector('#guard-rem');
@@ -912,9 +1270,10 @@ export function renderVentasView(container, state, uiState) {
   });
 
   container.querySelectorAll('[data-pay-sale]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      await store.markSalePaid(btn.dataset.paySale, getTodayISO());
-      showToast('¡Cobro registrado! Sumado a ingresos reales.');
+    btn.addEventListener('click', () => {
+      const snap = store.getSnapshot();
+      const s = snap.sales.find((x) => x.id === btn.dataset.paySale);
+      if (s) openCollectPaymentModal(s, snap);
     });
   });
 
@@ -924,7 +1283,7 @@ export function renderVentasView(container, state, uiState) {
       const s = snap.sales.find((x) => x.id === btn.dataset.waSale);
       if (!s) return;
       const matchedClient = clientesConSaldo.find((c) => c.id === s.clienteId || c.nombre === s.clienteNombre);
-      const msg = buildSaleWhatsAppMessage(s, snap.settings);
+      const msg = buildSaleWhatsAppMessage(s, snap.settings, matchedClient);
       openWhatsAppMessage(matchedClient?.telefono || '', msg);
     });
   });
@@ -981,10 +1340,11 @@ export function renderVentasView(container, state, uiState) {
         `}
       `, (sheet) => {
         sheet.querySelectorAll('[data-modal-pay]').forEach((pbtn) => {
-          pbtn.addEventListener('click', async () => {
-            await store.markSalePaid(pbtn.dataset.modalPay, getTodayISO());
+          pbtn.addEventListener('click', () => {
+            const snap = store.getSnapshot();
+            const sale = snap.sales.find((s) => s.id === pbtn.dataset.modalPay);
             closeModal();
-            showToast('¡Cobro registrado!');
+            if (sale) openCollectPaymentModal(sale, snap);
           });
         });
       });
@@ -1011,6 +1371,8 @@ export function renderFinanzasView(container, state, uiState) {
 
   const cf = calculateCashFlow(state, uiState.finPeriodType, uiState.finAnchorDate);
   const be = calculateBreakEven(state);
+  const rateReport = calculateRateLinesReport(state);
+  if (!uiState.rateReportView) uiState.rateReportView = 'fecha'; // 'fecha' | 'tasa'
 
   const maxBar = Math.max(be.peCartonesDia, be.promedioRealCartonesDia, be.hoyCartones, 1);
   const pctReal = Math.min(100, (be.promedioRealCartonesDia / maxBar) * 100);
@@ -1054,14 +1416,14 @@ export function renderFinanzasView(container, state, uiState) {
         <div class="fin-card fin-green">
           <span class="fin-label">💵 Cuánto he cobrado</span>
           <strong class="fin-value">${formatMoney(cf.totalCobrado, settings)}</strong>
-          <small>${settings.tasaBCV ? `${formatBs(cf.totalCobrado, settings.tasaBCV)} · ` : ''}${cf.ventasCobradasCount} cobro(s) en período</small>
+          <small>${cf.totalCobradoBs > 0 ? `${formatBsAmount(cf.totalCobradoBs)} (hist. tasa día) · ` : ''}${cf.ventasCobradasCount} cobro(s) en período</small>
           ${uiState.finPeriodType !== 'todo' && cf.totalCobradoHistorico > cf.totalCobrado ? `
-            <small class="muted">Acumulado histórico: <strong>${formatMoney(cf.totalCobradoHistorico, settings)}</strong></small>
+            <small class="muted">Acumulado histórico: <strong>${formatMoney(cf.totalCobradoHistorico, settings)}</strong> (${formatBsAmount(cf.totalCobradoBsHistorico)})</small>
           ` : ''}
         </div>
 
         <div class="fin-card fin-amber">
-          <span class="fin-label">⏳ Cuánto me deben (Total)</span>
+          <span class="fin-label">⏳ Cuánto me deben (Tasa hoy)</span>
           <strong class="fin-value">${formatMoney(cf.totalPorCobrarGlobal, settings)}</strong>
           <small>${settings.tasaBCV ? `${formatBs(cf.totalPorCobrarGlobal, settings.tasaBCV)} · ` : ''}${cf.deudores.length} deudor(es)</small>
         </div>
@@ -1119,7 +1481,8 @@ export function renderFinanzasView(container, state, uiState) {
 
     <section class="card">
       <div class="card-head">
-        <h3>📋 Movimientos del Período</h3>
+        <h3>📋 Movimientos del Período (con Tasas)</h3>
+        <span class="small muted">Cada movimiento conserva su tasa, USD y Bs. de ese momento</span>
       </div>
       ${cf.movimientos.length === 0 ? `
         <p class="empty-state">No hay cobros ni gastos registrados en este período.</p>
@@ -1129,9 +1492,11 @@ export function renderFinanzasView(container, state, uiState) {
             <thead>
               <tr>
                 <th>Fecha</th>
-                <th>Tipo / Categoría</th>
+                <th>Tipo</th>
                 <th>Detalle</th>
-                <th class="text-right">Monto</th>
+                <th class="text-right">Tasa (Bs./USD)</th>
+                <th class="text-right">USD</th>
+                <th class="text-right">Bs. (ese día)</th>
               </tr>
             </thead>
             <tbody>
@@ -1139,8 +1504,82 @@ export function renderFinanzasView(container, state, uiState) {
                 <tr>
                   <td>${formatShortDateES(m.fecha)}</td>
                   <td><span class="badge ${m.tipo === 'Ingreso' ? 'badge-green' : 'badge-neutral'}">${escapeHtml(m.categoria)}</span></td>
-                  <td class="small">${escapeHtml(m.detalle)}</td>
+                  <td class="small">
+                    ${escapeHtml(m.detalle)}
+                    ${m.referenciaPago ? ` <span class="badge badge-neutral">Ref: ${escapeHtml(m.referenciaPago)}</span>` : ''}
+                  </td>
+                  <td class="text-right small">${m.tasa > 0 ? `${formatRate(m.tasa)}${m.exactRate ? '' : ' *'}` : '—'}</td>
                   <td class="text-right ${m.monto >= 0 ? 'text-green' : 'text-red'}"><strong>${formatMoney(m.monto, settings)}</strong></td>
+                  <td class="text-right small ${m.totalBs >= 0 ? 'text-green' : 'text-red'}">${m.tasa > 0 ? formatBsAmount(m.totalBs) : '—'}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+        <p class="small muted mt-xs">* Movimientos anteriores sin tasa congelada usan la tasa histórica más cercana o la tasa actual como referencia.</p>
+      `}
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h3>💱 Reporte por Líneas de Tasas (Histórico)</h3>
+          <p class="muted small">Compara cuánto cobraste, vendiste y gastaste a cada tasa del día vs la tasa actual (${formatRate(rateReport.tasaHoy)})</p>
+        </div>
+        <div class="segmented-pills two-cols" style="min-width:210px;">
+          <button type="button" class="seg-btn ${uiState.rateReportView === 'fecha' ? 'active' : ''}" data-rate-view="fecha"><strong>Por Fecha y Tasa</strong></button>
+          <button type="button" class="seg-btn ${uiState.rateReportView === 'tasa' ? 'active' : ''}" data-rate-view="tasa"><strong>Por Tasa</strong></button>
+        </div>
+      </div>
+
+      ${rateReport.lines.length === 0 ? `
+        <p class="empty-state">Registra ventas, cobros o gastos para ver las líneas de tasas históricas.</p>
+      ` : `
+        <div class="cost-breakdown-grid mb-sm">
+          <div class="cost-pill">
+            <span>Total Cobrado USD</span>
+            <strong class="text-green">${formatMoney(rateReport.totals.totalCobradoUsd, settings)}</strong>
+          </div>
+          <div class="cost-pill">
+            <span>Cobrado Bs. (Hist. Real)</span>
+            <strong>${formatBsAmount(rateReport.totals.totalCobradoBs)}</strong>
+          </div>
+          <div class="cost-pill">
+            <span>Equiv. a Tasa Hoy</span>
+            <strong>${formatBsAmount(rateReport.totals.totalCobradoEquivHoyBs)}</strong>
+          </div>
+          <div class="cost-pill">
+            <span>Dif. Cambiaria vs Hoy</span>
+            <strong class="${rateReport.totals.diferenciaVsHoyBs >= 0 ? 'text-green' : 'text-red'}">${rateReport.totals.diferenciaVsHoyBs >= 0 ? '+' : ''}${formatBsAmount(rateReport.totals.diferenciaVsHoyBs)}</strong>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>${uiState.rateReportView === 'tasa' ? 'Tasa (Bs./USD)' : 'Fecha'}</th>
+                ${uiState.rateReportView === 'tasa' ? '<th>Días</th>' : '<th class="text-right">Tasa (Bs./USD)</th>'}
+                <th class="text-right">Vendido</th>
+                <th class="text-right">Cobrado USD</th>
+                <th class="text-right">Cobrado Bs. (día)</th>
+                <th class="text-right">Egresos USD / Bs.</th>
+                <th class="text-right">Dif. vs Hoy (Bs.)</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${(uiState.rateReportView === 'tasa' ? rateReport.byRateTier : rateReport.lines).map((l) => `
+                <tr>
+                  <td><strong>${uiState.rateReportView === 'tasa' ? formatRate(l.tasa) : formatShortDateES(l.fecha)}</strong></td>
+                  ${uiState.rateReportView === 'tasa'
+                    ? `<td class="small">${l.fechasCount} día(s)</td>`
+                    : `<td class="text-right"><strong>${formatRate(l.tasa)}</strong></td>`
+                  }
+                  <td class="text-right small">${l.vendidoUsd > 0 ? `${formatMoney(l.vendidoUsd, settings)}<br><span class="muted">${formatBsAmount(l.vendidoBs)}</span>` : '—'}</td>
+                  <td class="text-right text-green"><strong>${l.cobradoUsd > 0 ? formatMoney(l.cobradoUsd, settings) : '—'}</strong></td>
+                  <td class="text-right small">${l.cobradoBs > 0 ? `<strong>${formatBsAmount(l.cobradoBs)}</strong>` : '—'}</td>
+                  <td class="text-right small text-red">${l.gastadoUsd > 0 ? `${formatMoney(l.gastadoUsd, settings)}<br><span class="muted">${formatBsAmount(l.gastadoBs)}</span>` : '—'}</td>
+                  <td class="text-right small ${l.diferenciaVsHoyBs >= 0 ? 'text-green' : 'text-red'}">${l.cobradoUsd > 0 ? `${l.diferenciaVsHoyBs >= 0 ? '+' : ''}${formatBsAmount(l.diferenciaVsHoyBs)}` : '—'}</td>
                 </tr>
               `).join('')}
             </tbody>
@@ -1348,13 +1787,21 @@ export function renderFinanzasView(container, state, uiState) {
     renderFinanzasView(container, store.getSnapshot(), uiState);
   });
 
+  container.querySelectorAll('[data-rate-view]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      uiState.rateReportView = btn.dataset.rateView === 'tasa' ? 'tasa' : 'fecha';
+      renderFinanzasView(container, store.getSnapshot(), uiState);
+    });
+  });
+
   container.querySelectorAll('[data-pay-debtor]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', () => {
+      const snap = store.getSnapshot();
       const debtor = cf.deudores.find((d) => d.id === btn.dataset.payDebtor);
       const firstPending = debtor?.ventas?.find((v) => v.estado !== 'Pagado');
       if (firstPending) {
-        await store.markSalePaid(firstPending.id, getTodayISO());
-        showToast(`Cobro registrado de ${debtor.nombre} (${formatMoney(firstPending.totalVenta, settings)})`);
+        const liveSale = snap.sales.find((s) => s.id === firstPending.id) || firstPending;
+        openCollectPaymentModal(liveSale, snap);
       }
     });
   });

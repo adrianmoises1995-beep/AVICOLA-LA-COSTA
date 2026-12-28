@@ -29,12 +29,77 @@ export function formatBs(usdAmount, tasaBCV) {
   const usd = Number(usdAmount) || 0;
   const rate = Number(tasaBCV) || 0;
   if (rate <= 0) return '';
-  const bs = usd * rate;
+  return formatBsAmount(usd * rate);
+}
+
+export function formatBsAmount(bsAmount) {
+  const bs = Number(bsAmount) || 0;
   const formatted = new Intl.NumberFormat('es-VE', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
   }).format(bs);
   return `Bs. ${formatted}`;
+}
+
+export function formatRate(tasa) {
+  const rate = Number(tasa) || 0;
+  if (rate <= 0) return '—';
+  const formatted = new Intl.NumberFormat('es-VE', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  }).format(rate);
+  return `Bs. ${formatted}`;
+}
+
+export function compressImageFileToDataUrl(file, { maxWidth = 900, quality = 0.68, maxLength = 420000 } = {}) {
+  return new Promise((resolve, reject) => {
+    if (!file || !file.type || !file.type.startsWith('image/')) {
+      reject(new Error('Selecciona un archivo de imagen válido (JPG, PNG o WebP).'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('No se pudo leer la imagen.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Formato de imagen no compatible.'));
+      img.onload = () => {
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        if (w > maxWidth) {
+          h = Math.round((h * maxWidth) / w);
+          w = maxWidth;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, w);
+        canvas.height = Math.max(1, h);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+        let dataUrl = canvas.toDataURL('image/jpeg', quality);
+        if (dataUrl.length > maxLength && quality > 0.45) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.45);
+        }
+        if (dataUrl.length > maxLength && w > 640) {
+          const s = 640 / w;
+          canvas.width = 640;
+          canvas.height = Math.max(1, Math.round(h * s));
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          dataUrl = canvas.toDataURL('image/jpeg', 0.5);
+        }
+        if (dataUrl.length > maxLength) {
+          reject(new Error('La imagen es demasiado grande. Intenta con una captura más ligera.'));
+          return;
+        }
+        resolve(dataUrl);
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 export function formatNumber(val, decimals = 1) {

@@ -231,6 +231,8 @@ class DataStore {
       feedConsumptions: [],
       losses: [],
       orders: [],
+      paymentReports: [],
+      rateHistory: [],
       auditLogs: []
     };
     this.syncStatus = {
@@ -258,6 +260,8 @@ class DataStore {
         feedConsumptions: {},
         losses: {},
         orders: {},
+        paymentReports: {},
+        rateHistory: {},
         auditLogs: {}
       }
     };
@@ -275,6 +279,8 @@ class DataStore {
       feedConsumptions: false,
       losses: false,
       orders: false,
+      paymentReports: false,
+      rateHistory: false,
       auditLogs: false
     };
     this.unsubscribers = [];
@@ -335,6 +341,8 @@ class DataStore {
         this.state.feedConsumptions = Array.isArray(parsed.feedConsumptions) ? parsed.feedConsumptions : [];
         this.state.losses = Array.isArray(parsed.losses) ? parsed.losses : [];
         this.state.orders = Array.isArray(parsed.orders) ? parsed.orders : [];
+        this.state.paymentReports = Array.isArray(parsed.paymentReports) ? parsed.paymentReports : [];
+        this.state.rateHistory = Array.isArray(parsed.rateHistory) ? parsed.rateHistory : [];
         this.state.auditLogs = Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [];
         if (parsed._cloudMeta && typeof parsed._cloudMeta === 'object') {
           this.cloudMeta = {
@@ -453,7 +461,7 @@ class DataStore {
     this.unsubscribers.push(unsubSettings);
 
     // 2. Collections
-    const cols = ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'losses', 'orders', 'auditLogs'];
+    const cols = ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'losses', 'orders', 'paymentReports', 'rateHistory', 'auditLogs'];
     for (const colName of cols) {
       const colRef = collection(db, 'farms', FARM_ID, colName);
       const unsub = onSnapshot(
@@ -604,6 +612,8 @@ class DataStore {
       feedConsumptions: Array.isArray(doc.state.feedConsumptions) ? doc.state.feedConsumptions : [],
       losses: Array.isArray(doc.state.losses) ? doc.state.losses : [],
       orders: Array.isArray(doc.state.orders) ? doc.state.orders : [],
+      paymentReports: Array.isArray(doc.state.paymentReports) ? doc.state.paymentReports : [],
+      rateHistory: Array.isArray(doc.state.rateHistory) ? doc.state.rateHistory : [],
       auditLogs: Array.isArray(doc.state.auditLogs) ? doc.state.auditLogs : []
     };
     this.cloudMeta.settingsUpdatedAt = doc.settingsUpdatedAt || this.cloudMeta.settingsUpdatedAt;
@@ -779,8 +789,30 @@ class DataStore {
     return auditRecord;
   }
 
+  async recordRateSnapshot(fecha, tasa, source = 'Manual') {
+    const rate = Math.round((Number(tasa) || 0) * 100) / 100;
+    if (!rate || rate <= 0) return null;
+    const day = String(fecha || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    if (!Array.isArray(this.state.rateHistory)) this.state.rateHistory = [];
+    const existing = this.state.rateHistory.find(
+      (r) => r.fecha === day && Math.abs((Number(r.tasa) || 0) - rate) < 0.01
+    );
+    if (existing) return existing;
+    const nowIso = new Date().toISOString();
+    const record = {
+      id: generateId('rate'),
+      fecha: day,
+      tasa: rate,
+      source: String(source || 'Manual'),
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    return this.saveDoc('rateHistory', record);
+  }
+
   async saveSettings(newSettings, opts = {}) {
     const prevHash = this.state.settings?.security?.passwordHash || '';
+    const prevRate = Number(this.state.settings?.tasaBCV) || 0;
     const merged = mergeSettings(newSettings);
     if (prevHash && merged.security?.passwordHash && prevHash !== merged.security.passwordHash) {
       this.cloudMeta.prevAuthHash = prevHash;
@@ -796,6 +828,12 @@ class DataStore {
       await fsMod.setDoc(ref, merged, { merge: true });
     } else if (this.syncStatus.mode === 'cloud') {
       this.queueCloudPush();
+    }
+
+    const nextRate = Number(merged.tasaBCV) || 0;
+    if (nextRate > 0 && Math.abs(nextRate - prevRate) >= 0.01 && !opts.skipRateSnapshot) {
+      const rateDate = merged.tasaBCVUpdatedAt || new Date().toISOString().slice(0, 10);
+      await this.recordRateSnapshot(rateDate, nextRate, merged.tasaBCVSource || 'Manual');
     }
 
     if (!opts.skipAudit) {
@@ -841,10 +879,12 @@ class DataStore {
           tasaBCVSource: json.source || 'BCV'
         },
         {
+          skipRateSnapshot: true,
           skipAudit: silent && !changed,
           auditSummary: `Tasa BCV actualizada automáticamente: Bs. ${rate.toFixed(2)} (${json.source || 'BCV'})`
         }
       );
+      await this.recordRateSnapshot(json.date || today, rate, json.source || 'BCV');
       return { ok: true, rate, source: json.source || 'BCV', date: json.date || today, changed };
     } catch (err) {
       if (!silent) console.warn('No se pudo actualizar tasa BCV:', err);
@@ -949,34 +989,89 @@ class DataStore {
   }
 
   async addSale(sale) {
+    const defaultRate = Math.round((Number(this.state.settings?.tasaBCV) || 0) * 100) / 100;
+    const tasaBCV = Math.round((Number(sale.tasaBCV) || defaultRate) * 100) / 100;
+    const totalVenta = Math.round((Number(sale.totalVenta) || 0) * 100) / 100;
+    const totalBs = sale.totalBs !== undefined && Number(sale.totalBs) > 0
+      ? Math.round(Number(sale.totalBs) * 100) / 100
+      : (tasaBCV > 0 ? Math.round(totalVenta * tasaBCV * 100) / 100 : 0);
+    const isPaid = sale.estado === 'Pagado';
+    const tasaCobro = isPaid ? Math.round((Number(sale.tasaCobro) || tasaBCV) * 100) / 100 : 0;
+    const totalBsCobrado = isPaid
+      ? (Number(sale.totalBsCobrado) > 0 ? Math.round(Number(sale.totalBsCobrado) * 100) / 100 : (tasaCobro > 0 ? Math.round(totalVenta * tasaCobro * 100) / 100 : 0))
+      : 0;
+    const fecha = sale.fecha || new Date().toISOString().slice(0, 10);
+
     const saved = await this.saveDoc('sales', {
       ...sale,
+      fecha,
+      totalVenta,
+      tasaBCV,
+      tasaVenta: tasaBCV,
+      totalBs,
+      tasaCobro: isPaid ? tasaCobro : null,
+      totalBsCobrado: isPaid ? totalBsCobrado : null,
+      referenciaPago: sale.referenciaPago ? String(sale.referenciaPago).trim().slice(0, 60) : '',
+      comprobantePago: sale.comprobantePago || '',
       createdAt: sale.createdAt || new Date().toISOString()
     });
+    if (tasaBCV > 0) {
+      await this.recordRateSnapshot(fecha, tasaBCV, 'Venta');
+    }
     const monto = Number(saved.totalVenta || 0).toFixed(2);
+    const tasaTxt = tasaBCV > 0 ? ` · Tasa Bs. ${tasaBCV.toFixed(2)} = Bs. ${totalBs.toFixed(2)}` : '';
     await this.recordAudit(
       'crear',
       'Venta',
-      `Venta a ${saved.clienteNombre || 'Cliente'}: ${saved.cantidad} ${saved.unidad}(s) Tipo ${saved.tipoHuevo} ($${monto} · ${saved.estado})`
+      `Venta a ${saved.clienteNombre || 'Cliente'}: ${saved.cantidad} ${saved.unidad}(s) Tipo ${saved.tipoHuevo} ($${monto}${tasaTxt} · ${saved.estado})`
     );
     return saved;
   }
 
-  async markSalePaid(id, fechaCobro) {
+  async markSalePaid(id, fechaCobro, extra = {}) {
     const sale = this.state.sales.find((s) => s.id === id);
     if (!sale) return null;
+    const payDate = fechaCobro || new Date().toISOString().slice(0, 10);
+    const defaultRate = Math.round((Number(this.state.settings?.tasaBCV) || 0) * 100) / 100;
+    const tasaCobro = Math.round((Number(extra.tasaCobro) || defaultRate || Number(sale.tasaBCV) || 0) * 100) / 100;
+    const totalVenta = Math.round((Number(sale.totalVenta) || 0) * 100) / 100;
+    const totalBsCobrado = tasaCobro > 0 ? Math.round(totalVenta * tasaCobro * 100) / 100 : 0;
+    const referenciaPago = extra.referenciaPago !== undefined
+      ? String(extra.referenciaPago || '').trim().slice(0, 60)
+      : (sale.referenciaPago || '');
+    const comprobantePago = extra.comprobantePago !== undefined && extra.comprobantePago !== ''
+      ? extra.comprobantePago
+      : (sale.comprobantePago || '');
+    const origRate = Number(sale.tasaBCV) || tasaCobro;
+    const origBs = Number(sale.totalBs) > 0
+      ? Number(sale.totalBs)
+      : (origRate > 0 ? Math.round(totalVenta * origRate * 100) / 100 : 0);
+
     const updated = {
       ...sale,
       estado: 'Pagado',
-      fechaCobro: fechaCobro || new Date().toISOString().slice(0, 10),
-      cobradoAt: new Date().toISOString()
+      fechaCobro: payDate,
+      cobradoAt: new Date().toISOString(),
+      tasaBCV: origRate,
+      tasaVenta: Number(sale.tasaVenta) || origRate,
+      totalBs: origBs,
+      tasaCobro,
+      totalBsCobrado,
+      referenciaPago,
+      comprobantePago,
+      notasPago: extra.notasPago ? String(extra.notasPago).trim().slice(0, 240) : (sale.notasPago || '')
     };
     const saved = await this.saveDoc('sales', updated);
+    if (tasaCobro > 0) {
+      await this.recordRateSnapshot(payDate, tasaCobro, 'Cobro');
+    }
     const monto = Number(saved.totalVenta || 0).toFixed(2);
+    const rateTxt = tasaCobro > 0 ? ` · Tasa Bs. ${tasaCobro.toFixed(2)} = Bs. ${totalBsCobrado.toFixed(2)}` : '';
+    const refTxt = referenciaPago ? ` · Ref: ${referenciaPago}` : '';
     await this.recordAudit(
       'cobrar',
       'Venta',
-      `Cobró venta de ${saved.clienteNombre || 'Cliente'} ($${monto} · Tipo ${saved.tipoHuevo})`
+      `Cobró venta de ${saved.clienteNombre || 'Cliente'} ($${monto}${rateTxt}${refTxt})`
     );
     return saved;
   }
@@ -1061,28 +1156,57 @@ class DataStore {
   }
 
   async addExpense(expense) {
+    const defaultRate = Math.round((Number(this.state.settings?.tasaBCV) || 0) * 100) / 100;
+    const tasaBCV = Math.round((Number(expense.tasaBCV) || defaultRate) * 100) / 100;
+    const total = Math.round((Number(expense.total) || 0) * 100) / 100;
+    const totalBs = expense.totalBs !== undefined && Number(expense.totalBs) > 0
+      ? Math.round(Number(expense.totalBs) * 100) / 100
+      : (tasaBCV > 0 ? Math.round(total * tasaBCV * 100) / 100 : 0);
+    const fecha = expense.fecha || new Date().toISOString().slice(0, 10);
+
     const saved = await this.saveDoc('expenses', {
       ...expense,
+      fecha,
+      total,
+      tasaBCV,
+      totalBs,
       createdAt: expense.createdAt || new Date().toISOString()
     });
+    if (tasaBCV > 0) {
+      await this.recordRateSnapshot(fecha, tasaBCV, 'Gasto');
+    }
     const monto = Number(saved.total || 0).toFixed(2);
     const covLabel = saved.categoria === 'Mano de obra' && saved.diasCobertura ? ` (${saved.diasCobertura}d)` : '';
+    const rateTxt = tasaBCV > 0 ? ` · Bs. ${totalBs.toFixed(2)} @ ${tasaBCV.toFixed(2)}` : '';
     await this.recordAudit(
       'crear',
       'Insumo / Gasto',
-      `${saved.categoria}${covLabel}: ${saved.descripcion || saved.categoria} ($${monto})`
+      `${saved.categoria}${covLabel}: ${saved.descripcion || saved.categoria} ($${monto}${rateTxt})`
     );
     return saved;
   }
 
   async updateExpense(id, expense) {
     const prev = this.state.expenses.find((x) => x.id === id) || {};
+    const defaultRate = Math.round((Number(this.state.settings?.tasaBCV) || 0) * 100) / 100;
+    const tasaBCV = Math.round((Number(expense.tasaBCV) || Number(prev.tasaBCV) || defaultRate) * 100) / 100;
+    const total = Math.round((Number(expense.total) || 0) * 100) / 100;
+    const totalBs = tasaBCV > 0 ? Math.round(total * tasaBCV * 100) / 100 : 0;
+    const fecha = expense.fecha || prev.fecha || new Date().toISOString().slice(0, 10);
+
     const saved = await this.saveDoc('expenses', {
       ...prev,
       ...expense,
       id,
+      fecha,
+      total,
+      tasaBCV,
+      totalBs,
       createdAt: prev.createdAt || expense.createdAt || new Date().toISOString()
     });
+    if (tasaBCV > 0) {
+      await this.recordRateSnapshot(fecha, tasaBCV, 'Gasto');
+    }
     const oldQty = Number(prev.cantidad) || 0;
     const newQty = Number(saved.cantidad) || 0;
     const oldTot = Number(prev.total || 0).toFixed(2);
@@ -1227,6 +1351,69 @@ class DataStore {
     }
   }
 
+  async confirmPaymentReport(reportId, opts = {}) {
+    const report = (this.state.paymentReports || []).find((r) => r.id === reportId);
+    if (!report) return null;
+    const payDate = opts.fechaCobro || report.fecha || new Date().toISOString().slice(0, 10);
+    const tasaCobro = Number(opts.tasaCobro) || Number(report.tasaBCV) || Number(this.state.settings?.tasaBCV) || 0;
+
+    if (report.saleId) {
+      await this.markSalePaid(report.saleId, payDate, {
+        tasaCobro,
+        referenciaPago: report.referenciaPago || '',
+        comprobantePago: report.comprobantePago || '',
+        notasPago: report.notas ? `Pago reportado: ${report.notas}` : 'Pago confirmado desde link de cobro'
+      });
+    } else if (opts.saleId) {
+      await this.markSalePaid(opts.saleId, payDate, {
+        tasaCobro,
+        referenciaPago: report.referenciaPago || '',
+        comprobantePago: report.comprobantePago || '',
+        notasPago: report.notas ? `Pago reportado: ${report.notas}` : 'Pago confirmado desde link de cobro'
+      });
+    }
+
+    const saved = await this.saveDoc('paymentReports', {
+      ...report,
+      estado: 'Confirmado',
+      confirmadoAt: new Date().toISOString()
+    });
+    await this.recordAudit(
+      'cobrar',
+      'Pago Cliente',
+      `Confirmó pago reportado de ${saved.clienteNombre} ($${Number(saved.montoUsd || 0).toFixed(2)}${saved.referenciaPago ? ` · Ref: ${saved.referenciaPago}` : ''})`
+    );
+    return saved;
+  }
+
+  async dismissPaymentReport(reportId) {
+    const report = (this.state.paymentReports || []).find((r) => r.id === reportId);
+    if (!report) return null;
+    const saved = await this.saveDoc('paymentReports', {
+      ...report,
+      estado: 'Rechazado',
+      rechazadoAt: new Date().toISOString()
+    });
+    await this.recordAudit(
+      'editar',
+      'Pago Cliente',
+      `Descartó pago reportado de ${saved.clienteNombre} ($${Number(saved.montoUsd || 0).toFixed(2)})`
+    );
+    return saved;
+  }
+
+  async deletePaymentReport(reportId) {
+    const prev = (this.state.paymentReports || []).find((x) => x.id === reportId);
+    await this.deleteDocItem('paymentReports', reportId);
+    if (prev) {
+      await this.recordAudit(
+        'eliminar',
+        'Pago Cliente',
+        `Eliminó reporte de pago de ${prev.clienteNombre}`
+      );
+    }
+  }
+
   hasLocalOnlyData() {
     return (
       this.state.productions.length > 0 ||
@@ -1235,7 +1422,9 @@ class DataStore {
       this.state.expenses.length > 0 ||
       this.state.mortalities.length > 0 ||
       this.state.losses.length > 0 ||
-      this.state.orders.length > 0
+      this.state.orders.length > 0 ||
+      (this.state.paymentReports || []).length > 0 ||
+      (this.state.rateHistory || []).length > 0
     );
   }
 
@@ -1251,7 +1440,7 @@ class DataStore {
       batch.set(settingsRef, mergeSettings(data.settings), { merge: true });
     }
 
-    for (const colName of ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'losses', 'orders', 'auditLogs']) {
+    for (const colName of ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'losses', 'orders', 'paymentReports', 'rateHistory', 'auditLogs']) {
       const list = Array.isArray(data[colName]) ? data[colName] : [];
       for (const item of list) {
         const id = item.id || generateId(colName.slice(0, 4));
@@ -1274,6 +1463,8 @@ class DataStore {
       feedConsumptions: Array.isArray(backupData.feedConsumptions) ? backupData.feedConsumptions : [],
       losses: Array.isArray(backupData.losses) ? backupData.losses : [],
       orders: Array.isArray(backupData.orders) ? backupData.orders : [],
+      paymentReports: Array.isArray(backupData.paymentReports) ? backupData.paymentReports : [],
+      rateHistory: Array.isArray(backupData.rateHistory) ? backupData.rateHistory : [],
       auditLogs: Array.isArray(backupData.auditLogs) ? backupData.auditLogs : []
     };
 

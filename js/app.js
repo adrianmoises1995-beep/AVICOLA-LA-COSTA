@@ -14,6 +14,11 @@ import {
   openAuditModal,
   refreshAuditModalIfOpen
 } from './audit-ui.js';
+import {
+  getPendingNotifications,
+  checkAndNotifyNewIncoming,
+  openNotificationsModal
+} from './notifications-ui.js';
 
 const ROLE_STORAGE_KEY = 'avicola_leo_role_v1';
 
@@ -111,12 +116,21 @@ function renderHeaderAndNav(state) {
   }
 
   const navEl = document.getElementById('bottom-nav');
-  const newOrdersCount = (state.orders || []).filter((o) => o.estado === 'Nuevo').length;
+  const { totalCount: pendingNotifCount } = getPendingNotifications(state);
+  const notifBadge = document.getElementById('notif-count-badge');
+  const notifBtn = document.getElementById('btn-header-notifications');
+  if (notifBadge) {
+    notifBadge.textContent = String(pendingNotifCount);
+    notifBadge.hidden = pendingNotifCount <= 0;
+  }
+  if (notifBtn) {
+    notifBtn.classList.toggle('has-alerts', pendingNotifCount > 0);
+  }
   if (navEl) {
     navEl.innerHTML = visibleTabs.map((t) => `
       <button type="button" class="nav-tab ${t.id === uiState.activeTab ? 'active' : ''}" data-tab-id="${escapeHtml(t.id)}">
         <span class="nav-icon">${t.icon}</span>
-        <span class="nav-label">${escapeHtml(t.id === 'ventas' && newOrdersCount > 0 ? `${t.label} (${newOrdersCount})` : t.label)}</span>
+        <span class="nav-label">${escapeHtml(t.id === 'ventas' && pendingNotifCount > 0 ? `${t.label} (${pendingNotifCount})` : t.label)}</span>
       </button>
     `).join('');
 
@@ -180,6 +194,7 @@ function renderApp(state) {
   }
 
   document.body.classList.remove('is-locked');
+  checkAndNotifyNewIncoming(state);
   renderHeaderAndNav(state);
 
   const mainEl = document.getElementById('main-content');
@@ -225,6 +240,20 @@ function setupGlobalEvents() {
 
   document.getElementById('btn-header-excel')?.addEventListener('click', () => {
     exportToExcel(store.getSnapshot());
+  });
+
+  document.getElementById('btn-header-notifications')?.addEventListener('click', () => {
+    openNotificationsModal(store.getSnapshot(), {
+      onGoVentas: () => {
+        if (uiState.role === 'campo') {
+          uiState.role = 'all';
+          localStorage.setItem(ROLE_STORAGE_KEY, 'all');
+        }
+        uiState.activeTab = 'ventas';
+        renderApp(store.getSnapshot());
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    });
   });
 
   document.getElementById('btn-lock-app')?.addEventListener('click', () => {

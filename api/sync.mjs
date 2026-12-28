@@ -1,9 +1,22 @@
 import { get, put } from '@vercel/blob';
 
-const COLLECTIONS = ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'losses', 'orders', 'auditLogs'];
+const COLLECTIONS = ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'losses', 'orders', 'paymentReports', 'rateHistory', 'auditLogs'];
 const EGG_TYPES = ['Extra', 'A', 'B', 'C'];
 const MAX_AUDIT_LOGS = 200;
+const MAX_PROOF_DATA_URL_LEN = 450000;
 const TOMBSTONE_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
+
+function sanitizeProofDataUrl(raw) {
+  const val = String(raw || '').trim();
+  if (!val) return '';
+  if (!/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(val)) return '';
+  if (val.length > MAX_PROOF_DATA_URL_LEN) return '';
+  return val;
+}
+
+function sanitizeReferencia(raw) {
+  return String(raw || '').trim().slice(0, 60);
+}
 
 function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -235,6 +248,98 @@ function buildPublicCatalog(remoteData) {
   };
 }
 
+function buildPublicInvoice(remoteData, saleId = '', clienteId = '') {
+  const state = remoteData?.state || {};
+  const settings = state.settings || {};
+  const sales = Array.isArray(state.sales) ? state.sales : [];
+  const clients = Array.isArray(state.clients) ? state.clients : [];
+  const tasaBCV = Number(settings.tasaBCV) || 0;
+  const catalog = buildPublicCatalog(remoteData);
+
+  if (saleId) {
+    const sale = sales.find((s) => s.id === saleId);
+    if (!sale) return null;
+    const client = clients.find((c) => c.id === sale.clienteId);
+    const montoUsd = Math.round((Number(sale.totalVenta) || 0) * 100) / 100;
+    return {
+      scope: 'sale',
+      nombreGranja: catalog.nombreGranja,
+      moneda: catalog.moneda,
+      tasaBCV,
+      pagoMovil: catalog.pagoMovil,
+      saleId: sale.id,
+      clienteId: sale.clienteId || '',
+      clienteNombre: sale.clienteNombre || client?.nombre || 'Cliente',
+      clienteTelefono: client?.telefono || '',
+      estado: sale.estado || 'Pendiente',
+      fecha: sale.fecha || '',
+      tasaVenta: Number(sale.tasaBCV) || 0,
+      montoUsd,
+      montoBs: tasaBCV > 0 ? Math.round(montoUsd * tasaBCV * 100) / 100 : 0,
+      items: [
+        {
+          id: sale.id,
+          fecha: sale.fecha || '',
+          resumen: `${sale.cantidad} ${sale.unidad}(s) Tipo ${sale.tipoHuevo}`,
+          montoUsd,
+          estado: sale.estado || 'Pendiente'
+        }
+      ]
+    };
+  }
+
+  if (clienteId) {
+    const client = clients.find((c) => c.id === clienteId);
+    const normClientName = client ? normalizeClientName(client.nombre) : '';
+    const pendingSales = sales.filter((s) => {
+      if (s.estado === 'Pagado') return false;
+      if (s.clienteId && s.clienteId === clienteId) return true;
+      if (normClientName && normalizeClientName(s.clienteNombre) === normClientName) return true;
+      return false;
+    });
+    const montoUsd = Math.round(
+      pendingSales.reduce((sum, s) => sum + (Number(s.totalVenta) || 0), 0) * 100
+    ) / 100;
+    return {
+      scope: 'client',
+      nombreGranja: catalog.nombreGranja,
+      moneda: catalog.moneda,
+      tasaBCV,
+      pagoMovil: catalog.pagoMovil,
+      saleId: '',
+      clienteId: client?.id || clienteId,
+      clienteNombre: client?.nombre || pendingSales[0]?.clienteNombre || 'Cliente',
+      clienteTelefono: client?.telefono || '',
+      estado: montoUsd > 0 ? 'Pendiente' : 'Pagado',
+      montoUsd,
+      montoBs: tasaBCV > 0 ? Math.round(montoUsd * tasaBCV * 100) / 100 : 0,
+      items: pendingSales.map((s) => ({
+        id: s.id,
+        fecha: s.fecha || '',
+        resumen: `${s.cantidad} ${s.unidad}(s) Tipo ${s.tipoHuevo}`,
+        montoUsd: Math.round((Number(s.totalVenta) || 0) * 100) / 100,
+        estado: s.estado || 'Pendiente'
+      }))
+    };
+  }
+
+  return {
+    scope: 'general',
+    nombreGranja: catalog.nombreGranja,
+    moneda: catalog.moneda,
+    tasaBCV,
+    pagoMovil: catalog.pagoMovil,
+    saleId: '',
+    clienteId: '',
+    clienteNombre: '',
+    clienteTelefono: '',
+    estado: 'Pendiente',
+    montoUsd: 0,
+    montoBs: 0,
+    items: []
+  };
+}
+
 export async function GET(request) {
   if (!process.env.BLOB_READ_WRITE_TOKEN && !process.env.VERCEL_OIDC_TOKEN) {
     return jsonResponse({ ok: false, error: 'blob_not_configured' }, 503);
@@ -245,7 +350,7 @@ export async function GET(request) {
     const farmId = sanitizeFarmId(url.searchParams.get('farm'));
     const mode = url.searchParams.get('mode') || 'full';
     const pathname = `farms/${farmId}.json`;
-    const ifNoneMatch = (mode === 'auth' || mode === 'catalog') ? '' : (request.headers.get('x-sync-etag') || '');
+    const ifNoneMatch = (mode === 'auth' || mode === 'catalog' || mode === 'invoice') ? '' : (request.headers.get('x-sync-etag') || '');
 
     const remote = await readRemoteDoc(pathname, ifNoneMatch);
 
@@ -267,6 +372,23 @@ export async function GET(request) {
         ok: true,
         exists: true,
         catalog: buildPublicCatalog(remote.data)
+      });
+    }
+
+    if (mode === 'invoice') {
+      if (!remote.exists) {
+        return jsonResponse({ ok: false, error: 'farm_not_found' }, 404);
+      }
+      const saleId = String(url.searchParams.get('sale') || '').trim();
+      const clienteId = String(url.searchParams.get('cliente') || '').trim();
+      const invoice = buildPublicInvoice(remote.data, saleId, clienteId);
+      if (!invoice) {
+        return jsonResponse({ ok: false, error: 'invoice_not_found' }, 404);
+      }
+      return jsonResponse({
+        ok: true,
+        exists: true,
+        invoice
       });
     }
 
@@ -365,6 +487,8 @@ export async function POST(request) {
       const totalBs = tasaBCV > 0 ? Math.round(totalVenta * tasaBCV * 100) / 100 : 0;
       const nowISO = new Date().toISOString();
       const fecha = String(payload?.fecha || '').slice(0, 10) || nowISO.slice(0, 10);
+      const referenciaPago = sanitizeReferencia(payload?.referenciaPago);
+      const comprobantePago = sanitizeProofDataUrl(payload?.comprobantePago);
 
       const newOrder = {
         id: `ord_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -377,6 +501,8 @@ export async function POST(request) {
         tasaBCV,
         totalBs,
         notas,
+        referenciaPago,
+        comprobantePago,
         estado: 'Nuevo',
         createdAt: nowISO,
         updatedAt: nowISO
@@ -412,6 +538,10 @@ export async function POST(request) {
 
       if (!Array.isArray(nextDoc.state.auditLogs)) nextDoc.state.auditLogs = [];
       const itemSummary = cleanItems.map((it) => `${it.cantidad} ${it.unidad}(s) ${it.tipoHuevo}`).join(', ');
+      const proofSuffix = [
+        referenciaPago ? `Ref: ${referenciaPago}` : '',
+        comprobantePago ? 'Con comprobante' : ''
+      ].filter(Boolean).join(' · ');
       nextDoc.state.auditLogs.unshift({
         id: `aud_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         timestamp: nowISO,
@@ -419,7 +549,7 @@ export async function POST(request) {
         actor: 'Portal Pedidos',
         action: 'crear',
         entity: 'Pedido Cliente',
-        summary: `Nuevo pedido de ${clienteNombre}: ${itemSummary} ($${totalVenta.toFixed(2)})`
+        summary: `Nuevo pedido de ${clienteNombre}: ${itemSummary} ($${totalVenta.toFixed(2)})${proofSuffix ? ` · ${proofSuffix}` : ''}`
       });
       nextDoc.state.auditLogs = nextDoc.state.auditLogs.slice(0, MAX_AUDIT_LOGS);
       nextDoc.version = Date.now();
@@ -435,6 +565,93 @@ export async function POST(request) {
         ok: true,
         etag: blob.etag || null,
         order: newOrder
+      });
+    }
+
+    if (mode === 'payment') {
+      const remote = await readRemoteDoc(pathname, '');
+      if (!remote.exists || !remote.data?.state) {
+        return jsonResponse({ ok: false, error: 'farm_not_found' }, 404);
+      }
+
+      const saleId = String(payload?.saleId || '').trim().slice(0, 80);
+      const clienteId = String(payload?.clienteId || '').trim().slice(0, 80);
+      const clienteNombre = String(payload?.clienteNombre || '').trim().slice(0, 80);
+      const clienteTelefono = String(payload?.clienteTelefono || '').trim().slice(0, 30);
+      const referenciaPago = sanitizeReferencia(payload?.referenciaPago);
+      const comprobantePago = sanitizeProofDataUrl(payload?.comprobantePago);
+      const notas = String(payload?.notas || '').trim().slice(0, 240);
+      const tasaBCV = Number(remote.data?.state?.settings?.tasaBCV) || Number(payload?.tasaBCV) || 0;
+      const montoUsdInput = Math.round((Number(payload?.montoUsd) || 0) * 100) / 100;
+
+      if (clienteNombre.length < 2) {
+        return jsonResponse({ ok: false, error: 'missing_client_name' }, 400);
+      }
+      if (!referenciaPago && !comprobantePago && !notas) {
+        return jsonResponse({ ok: false, error: 'missing_payment_detail' }, 400);
+      }
+
+      const nextDoc = JSON.parse(JSON.stringify(remote.data));
+      const salesList = Array.isArray(nextDoc.state.sales) ? nextDoc.state.sales : [];
+      const matchedSale = saleId ? salesList.find((s) => s.id === saleId) : null;
+      const montoUsd = montoUsdInput > 0
+        ? montoUsdInput
+        : (matchedSale ? Math.round((Number(matchedSale.totalVenta) || 0) * 100) / 100 : 0);
+      const montoBs = tasaBCV > 0 ? Math.round(montoUsd * tasaBCV * 100) / 100 : 0;
+      const nowISO = new Date().toISOString();
+      const fecha = String(payload?.fecha || '').slice(0, 10) || nowISO.slice(0, 10);
+
+      const newReport = {
+        id: `pay_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        fecha,
+        saleId: matchedSale?.id || saleId || '',
+        saleResumen: matchedSale
+          ? `${matchedSale.cantidad} ${matchedSale.unidad}(s) Tipo ${matchedSale.tipoHuevo} (${matchedSale.fecha || ''})`
+          : String(payload?.saleResumen || '').trim().slice(0, 120),
+        clienteId: matchedSale?.clienteId || clienteId || '',
+        clienteNombre: matchedSale?.clienteNombre || clienteNombre,
+        clienteTelefono,
+        montoUsd,
+        tasaBCV,
+        montoBs,
+        referenciaPago,
+        comprobantePago,
+        notas,
+        estado: 'Pendiente',
+        createdAt: nowISO,
+        updatedAt: nowISO
+      };
+
+      if (!Array.isArray(nextDoc.state.paymentReports)) nextDoc.state.paymentReports = [];
+      nextDoc.state.paymentReports.unshift(newReport);
+
+      if (!Array.isArray(nextDoc.state.auditLogs)) nextDoc.state.auditLogs = [];
+      const refText = referenciaPago ? `Ref: ${referenciaPago}` : '';
+      const photoText = comprobantePago ? 'Con comprobante' : '';
+      const extra = [refText, photoText].filter(Boolean).join(' · ');
+      nextDoc.state.auditLogs.unshift({
+        id: `aud_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: nowISO,
+        createdAt: nowISO,
+        actor: 'Portal Pagos',
+        action: 'crear',
+        entity: 'Pago Cliente',
+        summary: `Pago reportado por ${newReport.clienteNombre}: $${montoUsd.toFixed(2)}${tasaBCV > 0 ? ` (Bs. ${montoBs.toFixed(2)} @ ${tasaBCV.toFixed(2)})` : ''}${extra ? ` · ${extra}` : ''}`
+      });
+      nextDoc.state.auditLogs = nextDoc.state.auditLogs.slice(0, MAX_AUDIT_LOGS);
+      nextDoc.version = Date.now();
+      nextDoc.updatedAt = nowISO;
+
+      const blob = await put(pathname, JSON.stringify(nextDoc), {
+        access: 'private',
+        contentType: 'application/json',
+        allowOverwrite: true
+      });
+
+      return jsonResponse({
+        ok: true,
+        etag: blob.etag || null,
+        paymentReport: newReport
       });
     }
 

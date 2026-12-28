@@ -5,6 +5,9 @@ import {
   calculateWeeklyTraceability,
   calculateBreakEven,
   calculateClientBalances,
+  calculateRateLinesReport,
+  getSaleRateInfo,
+  getExpenseRateInfo,
   getDailyProductionSummaries,
   getEquivalencias,
   getTotalAves,
@@ -172,19 +175,19 @@ export function exportToExcel(state) {
   XLSX.utils.book_append_sheet(wb, ws1, 'Inventario y Producción');
 
   // ---------------- HOJA 2: Ventas y Cobros ----------------
+  const rateReport = calculateRateLinesReport(state);
   const sheet2Rows = [
     ['GRANJA AVÍCOLA LA COSTA - VENTAS, DESPACHOS Y CONTROL DE COBROS (USD / BCV)'],
-    ['Total Cobrado Histórico (USD)', totalCobrado, 'Total Cuentas por Cobrar (USD)', totalPorCobrar, 'Tasa BCV Actual', bcvRate],
+    ['Total Cobrado Histórico (USD)', totalCobrado, 'Total Cobrado Histórico (Bs.)', rateReport.totals.totalCobradoBs, 'Total Cuentas por Cobrar (USD)', totalPorCobrar, 'Tasa BCV Actual', bcvRate],
     [],
     ['DETALLE DE VENTAS'],
-    ['Fecha Venta', 'Cliente', 'Tipo Huevo', 'Unidad', 'Cantidad', 'Equiv. Cartones', 'Equiv. Huevos', 'Precio Unit. (USD)', 'Total (USD)', 'Tasa BCV Venta', 'Total (Bs.)', 'Estado', 'Fecha Cobro', 'Notas']
+    ['Fecha Venta', 'Cliente', 'Tipo Huevo', 'Unidad', 'Cantidad', 'Equiv. Cartones', 'Equiv. Huevos', 'Precio Unit. (USD)', 'Total (USD)', 'Tasa Venta (Bs./USD)', 'Total Venta (Bs.)', 'Estado', 'Fecha Cobro', 'Tasa Cobro (Bs./USD)', 'Total Cobro (Bs.)', 'Dif. Cambiaria (Bs.)', 'Referencia Pago', 'Notas']
   ];
 
   const sortedSales = [...sales].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
   for (const s of sortedSales) {
-    const tasa = Number(s.tasaBCV) || bcvRate;
+    const rInfo = getSaleRateInfo(s, state);
     const totUsd = Number(s.totalVenta) || 0;
-    const totBs = Number(s.totalBs) || (tasa > 0 ? Math.round(totUsd * tasa * 100) / 100 : '');
     sheet2Rows.push([
       s.fecha,
       s.clienteNombre || 'Cliente General',
@@ -195,19 +198,23 @@ export function exportToExcel(state) {
       Number(s.totalHuevos) || 0,
       Number(s.precioUnitario) || 0,
       totUsd,
-      tasa || '',
-      totBs,
+      rInfo.tasaVenta || '',
+      rInfo.totalBsVenta || '',
       s.estado,
       s.fechaCobro || '',
+      s.estado === 'Pagado' ? (rInfo.tasaCobro || '') : '',
+      s.estado === 'Pagado' ? (rInfo.totalBsCobro || '') : '',
+      s.estado === 'Pagado' ? rInfo.diffBs : '',
+      s.referenciaPago || '',
       s.notas || ''
     ]);
   }
 
   sheet2Rows.push([]);
   sheet2Rows.push(['CUENTAS POR COBRAR (DEUDORES ACTUALES)']);
-  sheet2Rows.push(['Cliente', 'Teléfono', 'Facturas Pendientes', 'Saldo Pendiente']);
+  sheet2Rows.push(['Cliente', 'Teléfono', 'Facturas Pendientes', 'Saldo Pendiente (USD)', 'Equiv. Hoy (Bs.)']);
   for (const d of deudores) {
-    sheet2Rows.push([d.nombre, d.telefono || '', d.pendientesCount, d.saldoPendiente]);
+    sheet2Rows.push([d.nombre, d.telefono || '', d.pendientesCount, d.saldoPendiente, bcvRate > 0 ? Math.round(d.saldoPendiente * bcvRate * 100) / 100 : '']);
   }
 
   const ws2 = XLSX.utils.aoa_to_sheet(sheet2Rows);
@@ -242,16 +249,19 @@ export function exportToExcel(state) {
 
   sheet3Rows.push([]);
   sheet3Rows.push(['REGISTRO DETALLADO DE GASTOS E INVERSIÓN']);
-  sheet3Rows.push(['Fecha', 'Categoría', 'Descripción / Proveedor', 'Cantidad', 'Costo Unitario', 'Total']);
+  sheet3Rows.push(['Fecha', 'Categoría', 'Descripción / Proveedor', 'Cantidad', 'Costo Unitario (USD)', 'Total (USD)', 'Tasa BCV (Bs./USD)', 'Total (Bs.)']);
   const sortedExp = [...expenses].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
   for (const e of sortedExp) {
+    const eRate = getExpenseRateInfo(e, state);
     sheet3Rows.push([
       e.fecha,
       e.categoria,
       e.descripcion || '',
       Number(e.cantidad) || 0,
       Number(e.costoUnitario) || 0,
-      Number(e.total) || 0
+      Number(e.total) || 0,
+      eRate.tasa || '',
+      eRate.totalBs || ''
     ]);
   }
 
@@ -306,6 +316,51 @@ export function exportToExcel(state) {
   const ws5 = XLSX.utils.aoa_to_sheet(sheet5Rows);
   XLSX.utils.book_append_sheet(wb, ws5, 'Histórico de Cambios');
 
+  // ---------------- HOJA 6: Reporte por Líneas de Tasas ----------------
+  const sheet6Rows = [
+    ['GRANJA AVÍCOLA LA COSTA - REPORTE HISTÓRICO POR LÍNEAS DE TASAS'],
+    ['Tasa BCV Actual', bcvRate, 'Total Cobrado USD', rateReport.totals.totalCobradoUsd, 'Total Cobrado Bs. (Hist.)', rateReport.totals.totalCobradoBs, 'Equiv. Hoy Bs.', rateReport.totals.totalCobradoEquivHoyBs, 'Dif. Cambiaria Bs.', rateReport.totals.diferenciaVsHoyBs],
+    [],
+    ['LÍNEAS POR FECHA Y TASA'],
+    ['Fecha', 'Tasa (Bs./USD)', 'Ventas (#)', 'Vendido USD', 'Vendido Bs.', 'Cobros (#)', 'Cobrado USD', 'Cobrado Bs. (día)', 'Equiv. Hoy Bs.', 'Dif. vs Hoy Bs.', 'Gastos (#)', 'Gastado USD', 'Gastado Bs.']
+  ];
+  for (const l of rateReport.lines) {
+    sheet6Rows.push([
+      l.fecha,
+      l.tasa,
+      l.ventasCount,
+      l.vendidoUsd,
+      l.vendidoBs,
+      l.cobrosCount,
+      l.cobradoUsd,
+      l.cobradoBs,
+      l.cobradoEquivHoyBs,
+      l.diferenciaVsHoyBs,
+      l.gastosCount,
+      l.gastadoUsd,
+      l.gastadoBs
+    ]);
+  }
+  sheet6Rows.push([]);
+  sheet6Rows.push(['RESUMEN AGRUPADO POR TASA']);
+  sheet6Rows.push(['Tasa (Bs./USD)', 'Días', 'Vendido USD', 'Vendido Bs.', 'Cobrado USD', 'Cobrado Bs. (Hist.)', 'Equiv. Hoy Bs.', 'Dif. vs Hoy Bs.', 'Gastado USD', 'Gastado Bs.']);
+  for (const t of rateReport.byRateTier) {
+    sheet6Rows.push([
+      t.tasa,
+      t.fechasCount,
+      t.vendidoUsd,
+      t.vendidoBs,
+      t.cobradoUsd,
+      t.cobradoBs,
+      t.cobradoEquivHoyBs,
+      t.diferenciaVsHoyBs,
+      t.gastadoUsd,
+      t.gastadoBs
+    ]);
+  }
+  const ws6 = XLSX.utils.aoa_to_sheet(sheet6Rows);
+  XLSX.utils.book_append_sheet(wb, ws6, 'Reporte por Tasas');
+
   const filename = `Avicola_La_Costa_Reporte_${getTodayISO()}.xlsx`;
   XLSX.writeFile(wb, filename);
   showToast(`Excel descargado: ${filename}`);
@@ -314,18 +369,20 @@ export function exportToExcel(state) {
 export function exportSummaryCSV(state) {
   const { productions = [], sales = [], expenses = [] } = state;
   const rows = [
-    ['TipoRegistro', 'Fecha', 'Detalle', 'Categoria_o_Tipo', 'Cantidad_o_Cartones', 'Monto', 'Estado']
+    ['TipoRegistro', 'Fecha', 'Detalle', 'Categoria_o_Tipo', 'Cantidad_o_Cartones', 'MontoUSD', 'TasaBCV', 'MontoBs', 'Estado']
   ];
 
   for (const p of productions) {
     const cart = EGG_TYPES.reduce((s, t) => s + (Number(p?.totalCartonesPorTipo?.[t]) || 0), 0);
-    rows.push(['Produccion', p.fecha, p.galponNombre || p.galponId, 'Huevos', cart, p.totalHuevos || 0, `${Number(p.porcentajePostura || 0).toFixed(1)}%`]);
+    rows.push(['Produccion', p.fecha, p.galponNombre || p.galponId, 'Huevos', cart, p.totalHuevos || 0, '', '', `${Number(p.porcentajePostura || 0).toFixed(1)}%`]);
   }
   for (const s of sales) {
-    rows.push(['Venta', s.fecha, s.clienteNombre || '', s.tipoHuevo, s.totalCartones || 0, s.totalVenta || 0, s.estado]);
+    const rInfo = getSaleRateInfo(s, state);
+    rows.push(['Venta', s.fecha, s.clienteNombre || '', s.tipoHuevo, s.totalCartones || 0, s.totalVenta || 0, rInfo.tasaVenta || '', rInfo.totalBsVenta || '', s.estado]);
   }
   for (const e of expenses) {
-    rows.push(['Gasto', e.fecha, e.descripcion || '', e.categoria, e.cantidad || 1, e.total || 0, 'Pagado']);
+    const eRate = getExpenseRateInfo(e, state);
+    rows.push(['Gasto', e.fecha, e.descripcion || '', e.categoria, e.cantidad || 1, e.total || 0, eRate.tasa || '', eRate.totalBs || '', 'Pagado']);
   }
 
   const csv = rows
@@ -350,6 +407,8 @@ export function exportJsonBackup(state) {
     feedConsumptions: state.feedConsumptions || [],
     losses: state.losses || [],
     orders: state.orders || [],
+    paymentReports: state.paymentReports || [],
+    rateHistory: state.rateHistory || [],
     auditLogs: state.auditLogs || []
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
