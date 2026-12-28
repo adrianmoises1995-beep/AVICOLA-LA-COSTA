@@ -1,5 +1,5 @@
 import { store, getSavedDeviceName, setSavedDeviceName, getCurrentActorInfo } from './store.js';
-import { escapeHtml, openModal, showToast } from './ui-helpers.js';
+import { escapeHtml, openModal, closeModal, showToast } from './ui-helpers.js';
 
 const ACTION_META = {
   crear: { label: 'Creó', cls: 'badge-green' },
@@ -102,45 +102,55 @@ function buildAuditModalBody(state) {
       <div class="audit-scroll-list">
         ${renderAuditListHtml(filtered, 'Sin modificaciones en esta categoría todavía.')}
       </div>
+
+      <button type="button" class="btn btn-secondary btn-block mt-sm" id="btn-audit-close-bottom">✕ Salir del Histórico</button>
     </div>
   `;
 }
 
-function bindAuditModalEvents(root, state) {
-  root.querySelector('#form-device-actor-modal')?.addEventListener('submit', (e) => {
+function bindAuditModalEvents(root) {
+  const container = root?.querySelector('#audit-modal-container') || root;
+  if (!container) return;
+
+  container.querySelector('#form-device-actor-modal')?.addEventListener('submit', (e) => {
     e.preventDefault();
-    const val = root.querySelector('#input-actor-name-modal')?.value || '';
+    const val = container.querySelector('#input-actor-name-modal')?.value || '';
     setSavedDeviceName(val);
     showToast(`Identificador guardado: ${getCurrentActorInfo().actor}`);
     refreshAuditModalIfOpen(store.getSnapshot());
   });
 
-  root.querySelector('#btn-audit-sync-now')?.addEventListener('click', async () => {
+  container.querySelector('#btn-audit-sync-now')?.addEventListener('click', async () => {
     const ok = await store.syncNow({ force: true });
     showToast(ok ? 'Histórico actualizado desde la nube' : (store.syncStatus.error || 'Sin conexión'), ok ? 'success' : 'warning');
   });
 
-  root.querySelectorAll('[data-audit-filter]').forEach((btn) => {
+  container.querySelectorAll('[data-audit-filter]').forEach((btn) => {
     btn.addEventListener('click', () => {
       activeAuditFilter = btn.dataset.auditFilter || 'all';
       refreshAuditModalIfOpen(store.getSnapshot());
     });
+  });
+
+  container.querySelector('#btn-audit-close-bottom')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    closeModal();
   });
 }
 
 export function openAuditModal(state) {
   activeAuditFilter = 'all';
   openModal('📜 Histórico de Modificaciones (En Vivo)', buildAuditModalBody(state), (sheet) => {
-    bindAuditModalEvents(sheet, state);
+    bindAuditModalEvents(sheet);
   });
 }
 
 export function refreshAuditModalIfOpen(state) {
   const container = document.getElementById('audit-modal-container');
   if (!container) return;
-  const sheet = container.closest('.modal-sheet');
   const body = container.parentElement;
-  if (!body || !sheet) return;
+  if (!body) return;
   body.innerHTML = buildAuditModalBody(state);
-  bindAuditModalEvents(sheet, state);
+  bindAuditModalEvents(body);
 }

@@ -12,6 +12,7 @@ import {
   getProductionPeriodInfo,
   getWeekBounds,
   getExpenseRateInfo,
+  getSaleItems,
   splitCajasYCartones,
   toCartones,
   formatCajasYCartones,
@@ -131,7 +132,7 @@ export function renderProduccionView(container, state, uiState) {
           const item = inv.byType[t];
           const statusCls = item.disponibleCartones <= 0 ? 'stock-low' : 'stock-ok';
           return `
-            <div class="stock-card ${statusCls}">
+            <div class="stock-card ${statusCls}" data-stock-detail="${t}" style="cursor:pointer;" title="Toca para ver el cálculo exacto de Tipo ${t}">
               <div class="stock-card-top">
                 <span class="egg-badge egg-${t.toLowerCase()}">Tipo ${t}</span>
                 <span class="stock-eggs">${formatNumber(item.disponibleHuevos, 0)} huevos</span>
@@ -141,6 +142,7 @@ export function renderProduccionView(container, state, uiState) {
                 ${formatNumber(item.disponibleCartones, 1)} cart. · <strong>${formatMoney(item.valorEstimado, settings)}</strong>
                 ${settings.tasaBCV ? `<br><small>${formatBs(item.valorEstimado, settings.tasaBCV)}</small>` : ''}
                 ${item.mermaCartones > 0 ? `<br><small class="muted">Merma/Casa: −${formatNumber(item.mermaCartones, 1)} cart.</small>` : ''}
+                <br><small class="muted">🔍 Ver desglose</small>
               </div>
             </div>
           `;
@@ -614,6 +616,92 @@ export function renderProduccionView(container, state, uiState) {
   };
   container.querySelector('#btn-add-loss')?.addEventListener('click', openLossModal);
   container.querySelector('#btn-card-add-loss')?.addEventListener('click', openLossModal);
+  container.querySelectorAll('[data-stock-detail]').forEach((card) => {
+    card.addEventListener('click', () => {
+      const tipo = card.dataset.stockDetail;
+      const snap = store.getSnapshot();
+      const invNow = calculateInventory(snap);
+      const item = invNow.byType[tipo];
+      if (!item) return;
+      const prodLines = (snap.productions || [])
+        .map((p) => {
+          const rawVal = p?.totalCartonesPorTipo?.[tipo];
+          const hasRaw = rawVal !== undefined && rawVal !== null && rawVal !== '';
+          const qty = hasRaw ? Number(rawVal) : toCartones(p?.cajas?.[tipo] || 0, p?.cartones?.[tipo] || 0, snap.settings);
+          return qty > 0 ? { fecha: p.fecha, label: p.galponNombre || p.galponId || 'Galpón', qty } : null;
+        })
+        .filter(Boolean)
+        .sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || '')));
+
+      const saleLines = [];
+      for (const s of snap.sales || []) {
+        for (const it of getSaleItems(s, eq.cartonesPorCaja, eq.huevosPorCarton)) {
+          if (it.tipoHuevo === tipo && (Number(it.totalCartones) || 0) > 0) {
+            saleLines.push({
+              fecha: s.fecha,
+              label: s.clienteNombre || 'Cliente',
+              qty: Number(it.totalCartones) || 0,
+              estado: s.estado || 'Pendiente'
+            });
+          }
+        }
+      }
+      saleLines.sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || '')));
+
+      const lossLines = (snap.losses || [])
+        .filter((l) => l.tipoHuevo === tipo && (Number(l.totalCartones) || 0) > 0)
+        .map((l) => ({ fecha: l.fecha, label: l.motivo || 'Merma', qty: Number(l.totalCartones) || 0 }))
+        .sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || '')));
+
+      openModal(`🔍 Desglose Stock — Tipo ${tipo}`, `
+        <div class="list-stack">
+          <div class="sync-info-box">
+            <div style="display:flex;justify-content:space-between;"><span>Stock inicial (Ajustes)</span><strong>${formatNumber(item.inicialCartones, 2)} cart.</strong></div>
+            <div style="display:flex;justify-content:space-between;"><span class="text-green">+ Producción</span><strong class="text-green">+${formatNumber(item.producidoCartones, 2)} cart.</strong></div>
+            <div style="display:flex;justify-content:space-between;"><span class="text-red">− Ventas</span><strong class="text-red">−${formatNumber(item.vendidoCartones, 2)} cart.</strong></div>
+            <div style="display:flex;justify-content:space-between;"><span class="text-amber">− Mermas / Casa</span><strong class="text-amber">−${formatNumber(item.mermaCartones, 2)} cart.</strong></div>
+            <div style="display:flex;justify-content:space-between;border-top:1px solid var(--border);padding-top:6px;">
+              <strong>= Disponible actual</strong>
+              <strong>${formatNumber(item.disponibleCartones, 2)} cart.</strong>
+            </div>
+          </div>
+
+          <div>
+            <strong class="small">📈 Entradas de Producción (${prodLines.length})</strong>
+            ${prodLines.length === 0 ? '<p class="small muted">Sin registros.</p>' : prodLines.slice(0, 15).map((r) => `
+              <div class="small" style="display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid var(--border);">
+                <span>${formatShortDateES(r.fecha)} · ${escapeHtml(r.label)}</span>
+                <strong class="text-green">+${formatNumber(r.qty, 2)} c.</strong>
+              </div>
+            `).join('')}
+          </div>
+
+          <div>
+            <strong class="small">🚚 Salidas por Ventas (${saleLines.length})</strong>
+            ${saleLines.length === 0 ? '<p class="small muted">Sin ventas de este tipo.</p>' : saleLines.slice(0, 15).map((r) => `
+              <div class="small" style="display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid var(--border);">
+                <span>${formatShortDateES(r.fecha)} · ${escapeHtml(r.label)} (${escapeHtml(r.estado)})</span>
+                <strong class="text-red">−${formatNumber(r.qty, 2)} c.</strong>
+              </div>
+            `).join('')}
+          </div>
+
+          ${lossLines.length > 0 ? `
+            <div>
+              <strong class="small">🥚 Mermas / Casa (${lossLines.length})</strong>
+              ${lossLines.slice(0, 10).map((r) => `
+                <div class="small" style="display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid var(--border);">
+                  <span>${formatShortDateES(r.fecha)} · ${escapeHtml(r.label)}</span>
+                  <strong class="text-amber">−${formatNumber(r.qty, 2)} c.</strong>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+        </div>
+      `);
+    });
+  });
+
   container.querySelectorAll('[data-del-loss]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (confirm('¿Anular esta merma? Los huevos volverán al stock disponible.')) {

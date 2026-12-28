@@ -86,7 +86,9 @@ export function calculateInventory(state) {
     const inicial = Number(settings?.stockInicial?.[tipo]) || 0;
     let producido = 0;
     for (const p of productions) {
-      const c = Number(p?.totalCartonesPorTipo?.[tipo]);
+      const rawVal = p?.totalCartonesPorTipo?.[tipo];
+      const hasRaw = rawVal !== undefined && rawVal !== null && rawVal !== '';
+      const c = hasRaw ? Number(rawVal) : NaN;
       if (!Number.isNaN(c)) {
         producido += c;
       } else {

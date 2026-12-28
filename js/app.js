@@ -275,6 +275,14 @@ function setupGlobalEvents() {
     openAuditModal(store.getSnapshot());
   });
 
+  document.querySelector('a.btn-header-dashboard')?.addEventListener('click', (e) => {
+    const closedAt = Number(document.body.dataset.modalClosedAt) || 0;
+    if (closedAt && Date.now() - closedAt < 450) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  });
+
   // PWA Install Prompt
   const installBtn = document.getElementById('btn-install-pwa');
   window.addEventListener('beforeinstallprompt', (e) => {

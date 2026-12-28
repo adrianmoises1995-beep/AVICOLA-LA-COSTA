@@ -317,7 +317,9 @@ function buildPublicCatalog(remoteData) {
     const inicial = Number(settings?.stockInicial?.[tipo]) || 0;
     let producido = 0;
     for (const p of productions) {
-      const raw = Number(p?.totalCartonesPorTipo?.[tipo]);
+      const rawVal = p?.totalCartonesPorTipo?.[tipo];
+      const hasRaw = rawVal !== undefined && rawVal !== null && rawVal !== '';
+      const raw = hasRaw ? Number(rawVal) : NaN;
       if (!Number.isNaN(raw)) {
         producido += raw;
       } else {

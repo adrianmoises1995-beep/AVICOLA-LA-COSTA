@@ -124,9 +124,16 @@ export function showToast(message, type = 'success') {
   }, 3000);
 }
 
+let modalCloseTimer = null;
+
 export function openModal(title, bodyHtml, onMount) {
   const modalRoot = document.getElementById('modal-root');
   if (!modalRoot) return;
+  if (modalCloseTimer) {
+    clearTimeout(modalCloseTimer);
+    modalCloseTimer = null;
+  }
+  document.body.classList.add('modal-open');
   modalRoot.innerHTML = `
     <div class="modal-backdrop" data-close-modal>
       <div class="modal-sheet" role="dialog" aria-modal="true">
@@ -138,11 +145,19 @@ export function openModal(title, bodyHtml, onMount) {
       </div>
     </div>
   `;
-  modalRoot.querySelectorAll('[data-close-modal]').forEach((el) => {
-    el.addEventListener('click', (e) => {
-      if (e.target === el || el.classList.contains('btn-icon-close')) {
-        closeModal();
-      }
+  const backdrop = modalRoot.querySelector('.modal-backdrop');
+  backdrop?.addEventListener('click', (e) => {
+    if (e.target === backdrop) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeModal();
+    }
+  });
+  modalRoot.querySelectorAll('.btn-icon-close').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeModal();
     });
   });
   if (typeof onMount === 'function') {
@@ -152,5 +167,17 @@ export function openModal(title, bodyHtml, onMount) {
 
 export function closeModal() {
   const modalRoot = document.getElementById('modal-root');
-  if (modalRoot) modalRoot.innerHTML = '';
+  document.body.dataset.modalClosedAt = String(Date.now());
+  document.body.classList.remove('modal-open');
+  if (!modalRoot) return;
+  const backdrop = modalRoot.querySelector('.modal-backdrop');
+  if (backdrop) {
+    backdrop.style.pointerEvents = 'none';
+    backdrop.style.opacity = '0';
+  }
+  if (modalCloseTimer) clearTimeout(modalCloseTimer);
+  modalCloseTimer = setTimeout(() => {
+    modalRoot.innerHTML = '';
+    modalCloseTimer = null;
+  }, 60);
 }
