@@ -1,4 +1,5 @@
-import { EGG_TYPES, normalizeClientName } from './store.js';
+import { EGG_TYPES, normalizeClientName, getSalePaymentSummary } from './store.js';
+export { getSalePaymentSummary };
 
 export function getEquivalencias(settings) {
   const huevosPorCarton = Math.max(1, Number(settings?.equivalencias?.huevosPorCarton) || 30);
@@ -376,6 +377,9 @@ export function calculateClientBalances(clients = [], sales = []) {
     }
   }
 
+  let totalPorCobrar = 0;
+  let totalCobrado = 0;
+
   for (const s of sales) {
     const normName = normalizeClientName(s.clienteNombre);
     const key = (s.clienteId && map.has(s.clienteId))
@@ -398,14 +402,15 @@ export function calculateClientBalances(clients = [], sales = []) {
       });
     }
     const entry = map.get(key);
-    const monto = Number(s.totalVenta) || 0;
-    entry.totalComprado += monto;
+    const pay = getSalePaymentSummary(s);
+    entry.totalComprado += pay.totalUsd;
+    entry.totalPagado += pay.pagadoUsd;
     entry.comprasCount += 1;
-    if (s.estado === 'Pagado') {
-      entry.totalPagado += monto;
-    } else {
-      entry.saldoPendiente += monto;
+    totalCobrado += pay.pagadoUsd;
+    if (!pay.isPaid) {
+      entry.saldoPendiente += pay.saldoUsd;
       entry.pendientesCount += 1;
+      totalPorCobrar += pay.saldoUsd;
     }
     if (!entry.ultimaCompra || s.fecha > entry.ultimaCompra) {
       entry.ultimaCompra = s.fecha;
@@ -415,24 +420,21 @@ export function calculateClientBalances(clients = [], sales = []) {
 
   const all = Array.from(map.values()).map((c) => ({
     ...c,
+    totalComprado: Math.round(c.totalComprado * 100) / 100,
+    totalPagado: Math.round(c.totalPagado * 100) / 100,
+    saldoPendiente: Math.round(c.saldoPendiente * 100) / 100,
     ventas: [...c.ventas].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''))
   }));
 
   all.sort((a, b) => b.saldoPendiente - a.saldoPendiente || a.nombre.localeCompare(b.nombre));
 
-  const deudores = all.filter((c) => c.saldoPendiente > 0);
-  const totalPorCobrar = sales
-    .filter((s) => s.estado !== 'Pagado')
-    .reduce((sum, s) => sum + (Number(s.totalVenta) || 0), 0);
-  const totalCobrado = sales
-    .filter((s) => s.estado === 'Pagado')
-    .reduce((sum, s) => sum + (Number(s.totalVenta) || 0), 0);
+  const deudores = all.filter((c) => c.saldoPendiente > 0.009);
 
   return {
     clientesConSaldo: all,
     deudores,
-    totalPorCobrar,
-    totalCobrado
+    totalPorCobrar: Math.round(totalPorCobrar * 100) / 100,
+    totalCobrado: Math.round(totalCobrado * 100) / 100
   };
 }
 
@@ -649,9 +651,11 @@ export function calculateWeeklyTraceability(state) {
   }
 
   for (const s of sales) {
-    const fechaPago = s.estado === 'Pagado' ? (s.fechaCobro || s.fecha) : null;
-    if (fechaPago) {
-      ensureWeek(fechaPago).ingresosCobrados += Number(s.totalVenta) || 0;
+    const payEntries = getSalePaymentEntries(s, state);
+    for (const p of payEntries) {
+      if (p.fecha) {
+        ensureWeek(p.fecha).ingresosCobrados += p.montoUsd;
+      }
     }
     if (s.fecha) {
       ensureWeek(s.fecha).ventasDespachadas += Number(s.totalVenta) || 0;
@@ -697,18 +701,35 @@ export function calculateCashFlow(state, periodType = 'mes', anchorDateStr = get
     periodType === 'todo' ? true : inRange(dateStr, period.start, period.end)
   );
 
-  const ventasCobradasPeriodo = sales.filter(
-    (s) => s.estado === 'Pagado' && matchesPeriod(s.fechaCobro || s.fecha)
-  );
-  const totalCobrado = ventasCobradasPeriodo.reduce((sum, s) => sum + (Number(s.totalVenta) || 0), 0);
-  const totalCobradoHistorico = sales
-    .filter((s) => s.estado === 'Pagado')
-    .reduce((sum, s) => sum + (Number(s.totalVenta) || 0), 0);
+  const cobrosPeriodo = [];
+  let totalCobrado = 0;
+  let totalCobradoBs = 0;
+  let totalCobradoHistorico = 0;
+  let totalCobradoBsHistorico = 0;
+  let porCobrarPeriodo = 0;
 
-  const ventasPendientesPeriodo = sales.filter(
-    (s) => s.estado !== 'Pagado' && matchesPeriod(s.fecha)
-  );
-  const porCobrarPeriodo = ventasPendientesPeriodo.reduce((sum, s) => sum + (Number(s.totalVenta) || 0), 0);
+  for (const s of sales) {
+    const pay = getSalePaymentSummary(s);
+    const info = getSaleRateInfo(s, state);
+    const entries = getSalePaymentEntries(s, state);
+    for (const entry of entries) {
+      totalCobradoHistorico += entry.montoUsd;
+      totalCobradoBsHistorico += entry.montoBs;
+      if (matchesPeriod(entry.fecha)) {
+        totalCobrado += entry.montoUsd;
+        totalCobradoBs += entry.montoBs;
+        cobrosPeriodo.push({ sale: s, info, entry });
+      }
+    }
+    if (!pay.isPaid && matchesPeriod(s.fecha)) {
+      porCobrarPeriodo += pay.saldoUsd;
+    }
+  }
+  totalCobrado = Math.round(totalCobrado * 100) / 100;
+  totalCobradoBs = Math.round(totalCobradoBs * 100) / 100;
+  totalCobradoHistorico = Math.round(totalCobradoHistorico * 100) / 100;
+  totalCobradoBsHistorico = Math.round(totalCobradoBsHistorico * 100) / 100;
+  porCobrarPeriodo = Math.round(porCobrarPeriodo * 100) / 100;
 
   // Deuda total activa (lo que me deben hoy)
   const { deudores, totalPorCobrar } = calculateClientBalances(clients, sales);
@@ -752,35 +773,28 @@ export function calculateCashFlow(state, periodType = 'mes', anchorDateStr = get
   const utilidadNetaReal = totalCobrado - totalInvertido;
   const margenNeto = totalCobrado > 0 ? (utilidadNetaReal / totalCobrado) * 100 : 0;
 
-  const totalCobradoBs = ventasCobradasPeriodo.reduce((sum, s) => {
-    const info = getSaleRateInfo(s, state);
-    return sum + info.totalBsCobro;
-  }, 0);
-  const totalCobradoBsHistorico = sales
-    .filter((s) => s.estado === 'Pagado')
-    .reduce((sum, s) => sum + getSaleRateInfo(s, state).totalBsCobro, 0);
   const totalInvertidoBs = gastosPeriodo.reduce((sum, g) => sum + getExpenseRateInfo(g, state).totalBs, 0);
 
   // Tabla detallada cronológica con tasas históricas
   const movimientos = [
-    ...ventasCobradasPeriodo.map((s) => {
-      const info = getSaleRateInfo(s, state);
+    ...cobrosPeriodo.map(({ sale: s, info, entry }) => {
+      const refBsVenta = info.tasaVenta > 0 ? Math.round(entry.montoUsd * info.tasaVenta * 100) / 100 : entry.montoBs;
       return {
-        id: s.id,
-        fecha: s.fechaCobro || s.fecha,
+        id: entry.id || s.id,
+        fecha: entry.fecha || s.fecha,
         fechaVenta: s.fecha,
         tipo: 'Ingreso',
-        categoria: 'Cobro Venta',
-        detalle: `${s.clienteNombre || 'Cliente'} · ${s.cantidad} ${s.unidad}(s) Tipo ${s.tipoHuevo}${s.fecha !== (s.fechaCobro || s.fecha) ? ` (venta ${formatShortDateES(s.fecha)})` : ''}`,
-        monto: Number(s.totalVenta) || 0,
-        tasa: info.tasaCobro,
+        categoria: entry.isPartial ? 'Abono Venta' : 'Cobro Venta',
+        detalle: `${s.clienteNombre || 'Cliente'} · ${s.cantidad} ${s.unidad}(s) Tipo ${s.tipoHuevo}${entry.isPartial ? ' (Abono)' : ''}${s.fecha !== (entry.fecha || s.fecha) ? ` (venta ${formatShortDateES(s.fecha)})` : ''}`,
+        monto: entry.montoUsd,
+        tasa: entry.tasaBCV,
         tasaVenta: info.tasaVenta,
-        totalBs: info.totalBsCobro,
-        totalBsVenta: info.totalBsVenta,
-        diffBs: info.diffBs,
-        exactRate: info.exactCobro,
-        referenciaPago: s.referenciaPago || '',
-        comprobantePago: s.comprobantePago || ''
+        totalBs: entry.montoBs,
+        totalBsVenta: refBsVenta,
+        diffBs: Math.round((entry.montoBs - refBsVenta) * 100) / 100,
+        exactRate: entry.exactRate,
+        referenciaPago: entry.referenciaPago || '',
+        comprobantePago: entry.comprobantePago || ''
       };
     }),
     ...gastosPeriodo.map((g) => {
@@ -810,7 +824,7 @@ export function calculateCashFlow(state, periodType = 'mes', anchorDateStr = get
     totalCobradoBs,
     totalCobradoHistorico,
     totalCobradoBsHistorico,
-    ventasCobradasCount: ventasCobradasPeriodo.length,
+    ventasCobradasCount: cobrosPeriodo.length,
     totalPorCobrarGlobal: totalPorCobrar,
     porCobrarPeriodo,
     deudores,
@@ -1119,17 +1133,15 @@ export function calculateSalesStatistics(state, periodFilter = 'all') {
         : (Number(s.cantidad) || 0)
     );
     const monto = Number(s.totalVenta) || 0;
+    const pay = getSalePaymentSummary(s);
     const precioPorCarton = cartones > 0
       ? Math.round((monto / cartones) * 100) / 100
       : (Number(s.precioUnitario) || 0);
 
     totalCartonesVendidos += cartones;
     totalVendidoUSD += monto;
-    if (s.estado === 'Pagado') {
-      totalCobradoUSD += monto;
-    } else {
-      totalPendienteUSD += monto;
-    }
+    totalCobradoUSD += pay.pagadoUsd;
+    totalPendienteUSD += pay.saldoUsd;
 
     if (eggMap[s.tipoHuevo]) {
       eggMap[s.tipoHuevo].cartones += cartones;
@@ -1170,11 +1182,8 @@ export function calculateSalesStatistics(state, periodFilter = 'all') {
     cEntry.ventasCount += 1;
     cEntry.cartones += cartones;
     cEntry.totalUSD += monto;
-    if (s.estado === 'Pagado') {
-      cEntry.pagadoUSD += monto;
-    } else {
-      cEntry.pendienteUSD += monto;
-    }
+    cEntry.pagadoUSD += pay.pagadoUsd;
+    cEntry.pendienteUSD += pay.saldoUsd;
   }
 
   const byEggType = EGG_TYPES.map((t) => {
@@ -1308,13 +1317,18 @@ export function getSaleRateInfo(sale, state) {
     ? Math.round(Number(sale.totalBs) * 100) / 100
     : (tasaVenta > 0 ? Math.round(totalUsd * tasaVenta * 100) / 100 : 0);
 
-  const isPaid = sale?.estado === 'Pagado';
+  const pay = getSalePaymentSummary(sale);
+  const isPaid = pay.isPaid;
   const savedCobroRate = Number(sale?.tasaCobro) || 0;
   let tasaCobro = 0;
   let exactCobro = false;
   let totalBsCobro = 0;
 
-  if (isPaid) {
+  if (pay.abonos.length > 0) {
+    totalBsCobro = pay.totalBsPagado;
+    tasaCobro = pay.pagadoUsd > 0 ? Math.round((totalBsCobro / pay.pagadoUsd) * 100) / 100 : 0;
+    exactCobro = pay.abonos.every((a) => (Number(a.tasaBCV) || 0) > 0);
+  } else if (isPaid) {
     if (savedCobroRate > 0) {
       tasaCobro = Math.round(savedCobroRate * 100) / 100;
       exactCobro = true;
@@ -1338,8 +1352,55 @@ export function getSaleRateInfo(sale, state) {
     tasaCobro: Math.round(tasaCobro * 100) / 100,
     totalBsCobro,
     exactCobro,
-    diffBs: isPaid ? Math.round((totalBsCobro - totalBsVenta) * 100) / 100 : 0
+    diffBs: isPaid ? Math.round((totalBsCobro - totalBsVenta) * 100) / 100 : 0,
+    pagadoUsd: pay.pagadoUsd,
+    saldoUsd: pay.saldoUsd,
+    isPartial: pay.isPartial,
+    isPaid: pay.isPaid
   };
+}
+
+export function getSalePaymentEntries(sale, state) {
+  const pay = getSalePaymentSummary(sale);
+  const info = getSaleRateInfo(sale, state);
+  if (pay.abonos.length > 0) {
+    return pay.abonos.map((a) => {
+      const montoUsd = Math.round((Number(a.montoUsd) || 0) * 100) / 100;
+      const tasaBCV = Math.round((Number(a.tasaBCV) || info.tasaVenta || Number(state?.settings?.tasaBCV) || 0) * 100) / 100;
+      const montoBs = Number(a.montoBs) > 0
+        ? Math.round(Number(a.montoBs) * 100) / 100
+        : (tasaBCV > 0 ? Math.round(montoUsd * tasaBCV * 100) / 100 : 0);
+      return {
+        id: a.id || `${sale?.id || 'sale'}_abo`,
+        fecha: a.fecha || sale?.fechaCobro || sale?.fecha || '',
+        montoUsd,
+        tasaBCV,
+        montoBs,
+        exactRate: (Number(a.tasaBCV) || 0) > 0,
+        referenciaPago: a.referenciaPago || '',
+        comprobantePago: a.comprobantePago || '',
+        notas: a.notas || '',
+        isPartial: !pay.isPaid || pay.abonos.length > 1
+      };
+    });
+  }
+  if (pay.isPaid) {
+    return [
+      {
+        id: sale?.id || '',
+        fecha: sale?.fechaCobro || sale?.fecha || '',
+        montoUsd: pay.totalUsd,
+        tasaBCV: info.tasaCobro,
+        montoBs: info.totalBsCobro,
+        exactRate: info.exactCobro,
+        referenciaPago: sale?.referenciaPago || '',
+        comprobantePago: sale?.comprobantePago || '',
+        notas: sale?.notasPago || '',
+        isPartial: false
+      }
+    ];
+  }
+  return [];
 }
 
 export function getExpenseRateInfo(expense, state) {
@@ -1447,21 +1508,22 @@ export function calculateRateLinesReport(state, tasaHoyOverride = null) {
     vTier.vendidoUsd += usd;
     vTier.vendidoBs += info.totalBsVenta;
 
-    if (s.estado === 'Pagado') {
-      const cDate = s.fechaCobro || s.fecha;
-      totalCobradoUsd += usd;
-      totalCobradoBs += info.totalBsCobro;
+    const payEntries = getSalePaymentEntries(s, state);
+    for (const p of payEntries) {
+      const cDate = p.fecha || s.fecha;
+      totalCobradoUsd += p.montoUsd;
+      totalCobradoBs += p.montoBs;
 
-      const cLine = ensureLine(cDate, info.tasaCobro);
+      const cLine = ensureLine(cDate, p.tasaBCV);
       cLine.cobrosCount += 1;
-      cLine.cobradoUsd += usd;
-      cLine.cobradoBs += info.totalBsCobro;
+      cLine.cobradoUsd += p.montoUsd;
+      cLine.cobradoBs += p.montoBs;
 
-      const cTier = ensureTier(info.tasaCobro);
+      const cTier = ensureTier(p.tasaBCV);
       if (cDate) cTier.fechas.add(cDate);
       cTier.cobrosCount += 1;
-      cTier.cobradoUsd += usd;
-      cTier.cobradoBs += info.totalBsCobro;
+      cTier.cobradoUsd += p.montoUsd;
+      cTier.cobradoBs += p.montoBs;
     }
   }
 
@@ -1649,12 +1711,11 @@ export function calculateProfitabilitySeries(state, granularity = 'mes') {
           s.unidad === 'caja' ? (Number(s.cantidad) || 0) * cartonesPorCaja : (Number(s.cantidad) || 0)
         );
       }
-      if (s.estado === 'Pagado') {
-        const payDate = s.fechaCobro || s.fecha;
-        if (payDate && inRange(payDate, b.start, b.end)) {
-          const info = getSaleRateInfo(s, state);
-          ingresosUsd += Number(s.totalVenta) || 0;
-          ingresosBs += info.totalBsCobro;
+      const payEntries = getSalePaymentEntries(s, state);
+      for (const p of payEntries) {
+        if (p.fecha && inRange(p.fecha, b.start, b.end)) {
+          ingresosUsd += p.montoUsd;
+          ingresosBs += p.montoBs;
         }
       }
     }

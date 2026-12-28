@@ -13,6 +13,22 @@ const MAX_AUDIT_LOGS = 200;
 const DEVICE_ACTOR_KEY = 'avicola_costa_actor_v1';
 const ROLE_STORAGE_KEY = 'avicola_leo_role_v1';
 
+export function generatePayToken(byteLen = 18) {
+  const bytes = new Uint8Array(byteLen);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < byteLen; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
 export function normalizeClientName(name) {
   return String(name || '')
     .normalize('NFD')
@@ -28,6 +44,49 @@ export function normalizePhoneKey(phone) {
   if (d.startsWith('0') && d.length === 11) d = `58${d.slice(1)}`;
   if (d.length === 10 && d.startsWith('4')) d = `58${d}`;
   return d;
+}
+
+export function getSalePaymentSummary(sale) {
+  const totalUsd = Math.round((Number(sale?.totalVenta) || 0) * 100) / 100;
+  const abonos = Array.isArray(sale?.abonos) ? sale.abonos.filter((a) => a && (Number(a.montoUsd) || 0) > 0) : [];
+  if (abonos.length > 0) {
+    const pagadoRaw = abonos.reduce((sum, a) => sum + (Number(a.montoUsd) || 0), 0);
+    const pagadoUsd = Math.round(Math.min(totalUsd, Math.max(0, pagadoRaw)) * 100) / 100;
+    const saldoUsd = Math.round(Math.max(0, totalUsd - pagadoUsd) * 100) / 100;
+    const isPaid = saldoUsd <= 0.009;
+    const estado = isPaid ? 'Pagado' : (pagadoUsd > 0.009 ? 'Parcial' : 'Pendiente');
+    const totalBsPagado = Math.round(
+      abonos.reduce((sum, a) => {
+        const usd = Number(a.montoUsd) || 0;
+        const rate = Number(a.tasaBCV) || 0;
+        const bs = Number(a.montoBs) > 0 ? Number(a.montoBs) : (rate > 0 ? usd * rate : 0);
+        return sum + bs;
+      }, 0) * 100
+    ) / 100;
+    return {
+      totalUsd,
+      pagadoUsd,
+      saldoUsd,
+      isPaid,
+      isPartial: estado === 'Parcial',
+      estado,
+      abonos,
+      totalBsPagado
+    };
+  }
+  const isPaid = sale?.estado === 'Pagado';
+  const pagadoUsd = isPaid ? totalUsd : 0;
+  const saldoUsd = isPaid ? 0 : totalUsd;
+  return {
+    totalUsd,
+    pagadoUsd,
+    saldoUsd,
+    isPaid,
+    isPartial: false,
+    estado: isPaid ? 'Pagado' : 'Pendiente',
+    abonos: [],
+    totalBsPagado: isPaid ? Math.round((Number(sale?.totalBsCobrado) || 0) * 100) / 100 : 0
+  };
 }
 
 export function getSavedDeviceName() {
@@ -1011,6 +1070,20 @@ class DataStore {
       totalBs,
       tasaCobro: isPaid ? tasaCobro : null,
       totalBsCobrado: isPaid ? totalBsCobrado : null,
+      abonos: Array.isArray(sale.abonos) ? sale.abonos : (isPaid ? [{
+        id: generateId('abo'),
+        fecha,
+        montoUsd: totalVenta,
+        tasaBCV: tasaCobro,
+        montoBs: totalBsCobrado,
+        referenciaPago: sale.referenciaPago ? String(sale.referenciaPago).trim().slice(0, 60) : '',
+        comprobantePago: sale.comprobantePago || '',
+        notas: sale.notasPago ? String(sale.notasPago).trim().slice(0, 240) : 'Pago al despacho',
+        createdAt: sale.createdAt || new Date().toISOString()
+      }] : []),
+      montoPagadoUsd: isPaid ? totalVenta : 0,
+      saldoPendienteUsd: isPaid ? 0 : totalVenta,
+      payToken: sale.payToken || generatePayToken(),
       referenciaPago: sale.referenciaPago ? String(sale.referenciaPago).trim().slice(0, 60) : '',
       comprobantePago: sale.comprobantePago || '',
       createdAt: sale.createdAt || new Date().toISOString()
@@ -1028,20 +1101,110 @@ class DataStore {
     return saved;
   }
 
-  async markSalePaid(id, fechaCobro, extra = {}) {
-    const sale = this.state.sales.find((s) => s.id === id);
+  async ensureSalePayToken(saleId) {
+    const sale = (this.state.sales || []).find((s) => s.id === saleId);
     if (!sale) return null;
-    const payDate = fechaCobro || new Date().toISOString().slice(0, 10);
+    if (sale.payToken && String(sale.payToken).length >= 16) {
+      return sale;
+    }
+    const updated = await this.saveDoc('sales', {
+      ...sale,
+      payToken: generatePayToken()
+    });
+    if (this.syncStatus.mode === 'cloud') {
+      if (this.cloudPushTimer) {
+        clearTimeout(this.cloudPushTimer);
+        this.cloudPushTimer = null;
+      }
+      await this.syncNow({ force: true });
+    }
+    return this.state.sales.find((s) => s.id === saleId) || updated;
+  }
+
+  async ensureClientPayToken(clientRef) {
+    const clientId = typeof clientRef === 'string' ? clientRef : clientRef?.id;
+    let client = clientId ? (this.state.clients || []).find((c) => c.id === clientId) : null;
+    if (!client && typeof clientRef === 'object' && clientRef?.nombre) {
+      client = await this.addOrUpdateClient({
+        nombre: clientRef.nombre,
+        telefono: clientRef.telefono || '',
+        notas: clientRef.notas || '',
+        _allowMergeExisting: true
+      });
+    }
+    if (!client) return null;
+    if (client.payToken && String(client.payToken).length >= 16) {
+      return client;
+    }
+    const updated = await this.saveDoc('clients', {
+      ...client,
+      payToken: generatePayToken()
+    });
+    if (this.syncStatus.mode === 'cloud') {
+      if (this.cloudPushTimer) {
+        clearTimeout(this.cloudPushTimer);
+        this.cloudPushTimer = null;
+      }
+      await this.syncNow({ force: true });
+    }
+    return this.state.clients.find((c) => c.id === client.id) || updated;
+  }
+
+  async addSalePayment(saleId, payment = {}) {
+    const sale = this.state.sales.find((s) => s.id === saleId);
+    if (!sale) return null;
+    const summary = getSalePaymentSummary(sale);
+    if (summary.isPaid) {
+      return { sale, abono: null, alreadyPaid: true, saldoRestante: 0 };
+    }
+
+    const payDate = payment.fechaCobro || payment.fecha || new Date().toISOString().slice(0, 10);
     const defaultRate = Math.round((Number(this.state.settings?.tasaBCV) || 0) * 100) / 100;
-    const tasaCobro = Math.round((Number(extra.tasaCobro) || defaultRate || Number(sale.tasaBCV) || 0) * 100) / 100;
-    const totalVenta = Math.round((Number(sale.totalVenta) || 0) * 100) / 100;
-    const totalBsCobrado = tasaCobro > 0 ? Math.round(totalVenta * tasaCobro * 100) / 100 : 0;
-    const referenciaPago = extra.referenciaPago !== undefined
-      ? String(extra.referenciaPago || '').trim().slice(0, 60)
-      : (sale.referenciaPago || '');
-    const comprobantePago = extra.comprobantePago !== undefined && extra.comprobantePago !== ''
-      ? extra.comprobantePago
-      : (sale.comprobantePago || '');
+    const tasaCobro = Math.round((Number(payment.tasaCobro || payment.tasaBCV) || defaultRate || Number(sale.tasaBCV) || 0) * 100) / 100;
+    const requestedUsd = payment.montoUsd !== undefined && payment.montoUsd !== null && payment.montoUsd !== ''
+      ? Math.round((Number(payment.montoUsd) || 0) * 100) / 100
+      : summary.saldoUsd;
+    const montoUsd = Math.round(Math.min(summary.saldoUsd, Math.max(0, requestedUsd)) * 100) / 100;
+    if (montoUsd <= 0) {
+      throw new Error('El monto del pago debe ser mayor a $0.00');
+    }
+
+    const existingAbonos = Array.isArray(sale.abonos) ? [...sale.abonos] : [];
+    if (payment.reportId && existingAbonos.some((a) => a.reportId === payment.reportId)) {
+      return { sale, abono: null, duplicate: true, saldoRestante: summary.saldoUsd };
+    }
+
+    const montoBs = tasaCobro > 0 ? Math.round(montoUsd * tasaCobro * 100) / 100 : 0;
+    const referenciaPago = payment.referenciaPago !== undefined
+      ? String(payment.referenciaPago || '').trim().slice(0, 60)
+      : '';
+    const comprobantePago = payment.comprobantePago || '';
+    const notasPago = payment.notasPago ? String(payment.notasPago).trim().slice(0, 240) : '';
+    const nowIso = new Date().toISOString();
+
+    const newAbono = {
+      id: generateId('abo'),
+      fecha: payDate,
+      montoUsd,
+      tasaBCV: tasaCobro,
+      montoBs,
+      referenciaPago,
+      comprobantePago,
+      notas: notasPago,
+      reportId: payment.reportId || '',
+      createdAt: nowIso
+    };
+    const nextAbonos = [...existingAbonos, newAbono];
+    const totalVenta = summary.totalUsd;
+    const pagadoTotal = Math.round(
+      Math.min(totalVenta, nextAbonos.reduce((sum, a) => sum + (Number(a.montoUsd) || 0), 0)) * 100
+    ) / 100;
+    const saldoRestante = Math.round(Math.max(0, totalVenta - pagadoTotal) * 100) / 100;
+    const isNowPaid = saldoRestante <= 0.009;
+    const totalBsCobrado = Math.round(
+      nextAbonos.reduce((sum, a) => sum + (Number(a.montoBs) || ((Number(a.montoUsd) || 0) * (Number(a.tasaBCV) || 0))), 0) * 100
+    ) / 100;
+    const avgTasaCobro = pagadoTotal > 0 ? Math.round((totalBsCobrado / pagadoTotal) * 100) / 100 : tasaCobro;
     const origRate = Number(sale.tasaBCV) || tasaCobro;
     const origBs = Number(sale.totalBs) > 0
       ? Number(sale.totalBs)
@@ -1049,31 +1212,43 @@ class DataStore {
 
     const updated = {
       ...sale,
-      estado: 'Pagado',
+      estado: isNowPaid ? 'Pagado' : 'Parcial',
+      abonos: nextAbonos,
+      montoPagadoUsd: pagadoTotal,
+      saldoPendienteUsd: saldoRestante,
       fechaCobro: payDate,
-      cobradoAt: new Date().toISOString(),
+      cobradoAt: nowIso,
       tasaBCV: origRate,
       tasaVenta: Number(sale.tasaVenta) || origRate,
       totalBs: origBs,
-      tasaCobro,
+      tasaCobro: avgTasaCobro,
       totalBsCobrado,
-      referenciaPago,
-      comprobantePago,
-      notasPago: extra.notasPago ? String(extra.notasPago).trim().slice(0, 240) : (sale.notasPago || '')
+      referenciaPago: referenciaPago || sale.referenciaPago || '',
+      comprobantePago: comprobantePago || sale.comprobantePago || '',
+      notasPago: notasPago || sale.notasPago || '',
+      payToken: sale.payToken || generatePayToken()
     };
     const saved = await this.saveDoc('sales', updated);
     if (tasaCobro > 0) {
-      await this.recordRateSnapshot(payDate, tasaCobro, 'Cobro');
+      await this.recordRateSnapshot(payDate, tasaCobro, isNowPaid ? 'Cobro' : 'Abono');
     }
-    const monto = Number(saved.totalVenta || 0).toFixed(2);
-    const rateTxt = tasaCobro > 0 ? ` · Tasa Bs. ${tasaCobro.toFixed(2)} = Bs. ${totalBsCobrado.toFixed(2)}` : '';
+    const rateTxt = tasaCobro > 0 ? ` · Tasa Bs. ${tasaCobro.toFixed(2)} = Bs. ${montoBs.toFixed(2)}` : '';
     const refTxt = referenciaPago ? ` · Ref: ${referenciaPago}` : '';
+    const remTxt = isNowPaid ? ' · Venta liquidada' : ` · Resta $${saldoRestante.toFixed(2)}`;
     await this.recordAudit(
       'cobrar',
       'Venta',
-      `Cobró venta de ${saved.clienteNombre || 'Cliente'} ($${monto}${rateTxt}${refTxt})`
+      `${isNowPaid && nextAbonos.length === 1 ? 'Cobró venta' : 'Abono a venta'} de ${saved.clienteNombre || 'Cliente'} ($${montoUsd.toFixed(2)}${rateTxt}${refTxt}${remTxt})`
     );
-    return saved;
+    return { sale: saved, abono: newAbono, isNowPaid, saldoRestante };
+  }
+
+  async markSalePaid(id, fechaCobro, extra = {}) {
+    const res = await this.addSalePayment(id, {
+      ...extra,
+      fechaCobro
+    });
+    return res?.sale || null;
   }
 
   async deleteSale(id) {
@@ -1137,6 +1312,7 @@ class DataStore {
 
     const saved = await this.saveDoc('clients', {
       ...cleanPayload,
+      payToken: cleanPayload.payToken || generatePayToken(),
       createdAt: cleanPayload.createdAt || new Date().toISOString()
     });
     await this.recordAudit(
@@ -1354,36 +1530,105 @@ class DataStore {
   async confirmPaymentReport(reportId, opts = {}) {
     const report = (this.state.paymentReports || []).find((r) => r.id === reportId);
     if (!report) return null;
-    const payDate = opts.fechaCobro || report.fecha || new Date().toISOString().slice(0, 10);
-    const tasaCobro = Number(opts.tasaCobro) || Number(report.tasaBCV) || Number(this.state.settings?.tasaBCV) || 0;
+    if (report.estado === 'Confirmado') return { report, applied: [], saldoRestante: 0, alreadyConfirmed: true };
 
-    if (report.saleId) {
-      await this.markSalePaid(report.saleId, payDate, {
-        tasaCobro,
-        referenciaPago: report.referenciaPago || '',
-        comprobantePago: report.comprobantePago || '',
-        notasPago: report.notas ? `Pago reportado: ${report.notas}` : 'Pago confirmado desde link de cobro'
-      });
-    } else if (opts.saleId) {
-      await this.markSalePaid(opts.saleId, payDate, {
-        tasaCobro,
-        referenciaPago: report.referenciaPago || '',
-        comprobantePago: report.comprobantePago || '',
-        notasPago: report.notas ? `Pago reportado: ${report.notas}` : 'Pago confirmado desde link de cobro'
-      });
+    const payDate = opts.fechaCobro || report.fecha || new Date().toISOString().slice(0, 10);
+    const defaultDailyRate = Math.round((Number(this.state.settings?.tasaBCV) || 0) * 100) / 100;
+    const tasaCobro = Math.round((Number(opts.tasaCobro) || defaultDailyRate || Number(report.tasaBCV) || 0) * 100) / 100;
+    const amountRequested = Math.round((Number(opts.montoUsd !== undefined ? opts.montoUsd : report.montoUsd) || 0) * 100) / 100;
+    const referenciaPago = opts.referenciaPago !== undefined ? String(opts.referenciaPago || '').trim().slice(0, 60) : (report.referenciaPago || '');
+    const notasPago = opts.notasPago
+      ? String(opts.notasPago).trim().slice(0, 240)
+      : (report.notas ? `Pago reportado: ${report.notas}` : 'Pago confirmado desde link de cobro');
+
+    const targetSaleId = opts.saleId || report.saleId || '';
+    const applied = [];
+    let totalAplicado = 0;
+    let saldoRestanteGlobal = 0;
+
+    if (targetSaleId) {
+      const targetSale = (this.state.sales || []).find((s) => s.id === targetSaleId);
+      if (targetSale) {
+        const res = await this.addSalePayment(targetSaleId, {
+          fechaCobro: payDate,
+          tasaCobro,
+          montoUsd: amountRequested > 0 ? amountRequested : undefined,
+          referenciaPago,
+          comprobantePago: report.comprobantePago || '',
+          notasPago,
+          reportId: report.id
+        });
+        if (res) {
+          applied.push(res);
+          totalAplicado = res.abono ? res.abono.montoUsd : 0;
+          saldoRestanteGlobal = res.saldoRestante || 0;
+        }
+      }
+    } else if (report.clienteId) {
+      const normName = normalizeClientName(report.clienteNombre);
+      const pendingSales = (this.state.sales || [])
+        .filter((s) => {
+          const sum = getSalePaymentSummary(s);
+          if (sum.isPaid) return false;
+          if (s.clienteId && s.clienteId === report.clienteId) return true;
+          if (normName && normalizeClientName(s.clienteNombre) === normName) return true;
+          return false;
+        })
+        .sort((a, b) => String(a.fecha || '').localeCompare(String(b.fecha || '')) || String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+
+      let remainingToAllocate = amountRequested;
+      for (const s of pendingSales) {
+        if (remainingToAllocate <= 0.009) {
+          saldoRestanteGlobal += getSalePaymentSummary(s).saldoUsd;
+          continue;
+        }
+        const sum = getSalePaymentSummary(s);
+        const applyAmt = Math.round(Math.min(sum.saldoUsd, remainingToAllocate) * 100) / 100;
+        const res = await this.addSalePayment(s.id, {
+          fechaCobro: payDate,
+          tasaCobro,
+          montoUsd: applyAmt,
+          referenciaPago,
+          comprobantePago: report.comprobantePago || '',
+          notasPago,
+          reportId: report.id
+        });
+        if (res) {
+          applied.push(res);
+          const used = res.abono ? res.abono.montoUsd : 0;
+          totalAplicado = Math.round((totalAplicado + used) * 100) / 100;
+          remainingToAllocate = Math.round(Math.max(0, remainingToAllocate - used) * 100) / 100;
+          saldoRestanteGlobal = Math.round((saldoRestanteGlobal + (res.saldoRestante || 0)) * 100) / 100;
+        }
+      }
     }
 
+    const finalMonto = totalAplicado > 0 ? totalAplicado : amountRequested;
+    const montoBsConfirmado = tasaCobro > 0 ? Math.round(finalMonto * tasaCobro * 100) / 100 : 0;
     const saved = await this.saveDoc('paymentReports', {
       ...report,
       estado: 'Confirmado',
+      montoConfirmadoUsd: finalMonto,
+      tasaConfirmada: tasaCobro,
+      montoBsConfirmado,
+      saldoRestanteDespuesUsd: Math.round(Math.max(0, saldoRestanteGlobal) * 100) / 100,
+      fechaCobroConfirmada: payDate,
       confirmadoAt: new Date().toISOString()
     });
+    const remTxt = saldoRestanteGlobal > 0.009 ? ` · Resta $${saldoRestanteGlobal.toFixed(2)}` : ' · Liquidado';
     await this.recordAudit(
       'cobrar',
       'Pago Cliente',
-      `Confirmó pago reportado de ${saved.clienteNombre} ($${Number(saved.montoUsd || 0).toFixed(2)}${saved.referenciaPago ? ` · Ref: ${saved.referenciaPago}` : ''})`
+      `Confirmó pago de ${saved.clienteNombre} ($${finalMonto.toFixed(2)}${tasaCobro > 0 ? ` @ ${tasaCobro.toFixed(2)}` : ''}${referenciaPago ? ` · Ref: ${referenciaPago}` : ''}${remTxt})`
     );
-    return saved;
+    return {
+      report: saved,
+      applied,
+      montoAplicado: finalMonto,
+      tasaCobro,
+      saldoRestante: Math.round(Math.max(0, saldoRestanteGlobal) * 100) / 100,
+      saleId: targetSaleId || (applied[0]?.sale?.id || '')
+    };
   }
 
   async dismissPaymentReport(reportId) {

@@ -202,8 +202,8 @@ export function exportToExcel(state) {
       rInfo.totalBsVenta || '',
       s.estado,
       s.fechaCobro || '',
-      s.estado === 'Pagado' ? (rInfo.tasaCobro || '') : '',
-      s.estado === 'Pagado' ? (rInfo.totalBsCobro || '') : '',
+      (s.estado === 'Pagado' || s.estado === 'Parcial') ? (rInfo.tasaCobro || '') : '',
+      (s.estado === 'Pagado' || s.estado === 'Parcial') ? (rInfo.totalBsCobro || '') : '',
       s.estado === 'Pagado' ? rInfo.diffBs : '',
       s.referenciaPago || '',
       s.notas || ''

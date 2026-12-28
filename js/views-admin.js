@@ -9,6 +9,7 @@ import {
   calculateBreakEven,
   calculateRateLinesReport,
   getSaleRateInfo,
+  getSalePaymentSummary,
   getEquivalencias,
   getTotalAves,
   formatCajasYCartones,
@@ -28,7 +29,12 @@ import {
   openModal,
   closeModal
 } from './ui-helpers.js';
-import { openProofViewerModal } from './notifications-ui.js';
+import {
+  openProofViewerModal,
+  buildSecurePaymentUrl,
+  openConfirmPaymentReportModal,
+  openRemainingBalanceShareModal
+} from './notifications-ui.js';
 
 function normalizeWhatsAppPhone(phone) {
   const digits = String(phone || '').replace(/\D/g, '');
@@ -63,32 +69,9 @@ function buildCatalogOrderUrl(client = null) {
   return url.toString();
 }
 
-function buildPaymentLinkUrl({ sale = null, client = null, montoUsd = 0 } = {}) {
-  const origin = typeof window !== 'undefined' && window.location?.origin?.startsWith('http')
-    ? window.location.origin
-    : 'https://avicola-leo.vercel.app';
-  const url = new URL('/pedir.html', origin);
-  url.searchParams.set('mode', 'pago');
-  if (FARM_ID && FARM_ID !== 'avicola-leo') {
-    url.searchParams.set('farm', FARM_ID);
-  }
-  if (sale?.id) {
-    url.searchParams.set('sale', sale.id);
-  } else if (client?.id && !client.isAdHoc) {
-    url.searchParams.set('cliente', client.id);
-  }
-  const nombre = sale?.clienteNombre || client?.nombre || '';
-  if (nombre && nombre !== 'Cliente General' && nombre !== 'Venta Mostrador') {
-    url.searchParams.set('nombre', nombre);
-  }
-  if (client?.telefono) {
-    url.searchParams.set('tel', client.telefono);
-  }
-  const monto = Number(montoUsd) || Number(sale?.totalVenta) || Number(client?.saldoPendiente) || 0;
-  if (monto > 0) {
-    url.searchParams.set('monto', monto.toFixed(2));
-  }
-  return url.toString();
+function buildPaymentLinkUrl({ sale = null, client = null, token = '' } = {}) {
+  const resolvedToken = String(token || sale?.payToken || client?.payToken || '').trim();
+  return buildSecurePaymentUrl(resolvedToken);
 }
 
 function getActivePagoMovil(settings) {
@@ -154,26 +137,36 @@ function buildCatalogWhatsAppMessage(state, client = null) {
   ].join('\n');
 }
 
-function buildSaleWhatsAppMessage(sale, settings, client = null) {
+function buildSaleWhatsAppMessage(sale, settings, client = null, payToken = '') {
   const nombre = sale.clienteNombre || 'Cliente';
   const tasaHoy = Number(settings?.tasaBCV) || 0;
-  const statusLine = sale.estado === 'Pagado'
+  const pay = getSalePaymentSummary(sale);
+  const statusLine = pay.isPaid
     ? `Estado: Pagado ✅${sale.fechaCobro ? ` el ${formatShortDateES(sale.fechaCobro)}` : ''}`
-    : `Estado: Pendiente por pagar ⏳`;
-  const pmLines = sale.estado === 'Pagado' ? [] : formatPagoMovilLines(settings);
-  const payLinkLines = sale.estado === 'Pagado'
+    : (pay.isPartial
+      ? `Estado: Pago parcial 🟡 (Resta ${formatMoney(pay.saldoUsd, settings)})`
+      : `Estado: Pendiente por pagar ⏳`);
+  const pmLines = pay.isPaid ? [] : formatPagoMovilLines(settings);
+  const secureToken = String(payToken || sale?.payToken || '').trim();
+  const payLinkLines = pay.isPaid || !secureToken
     ? []
     : [
         ``,
-        `🔗 *Enlace para reportar tu pago (referencia o foto opcional):*`,
-        buildPaymentLinkUrl({ sale, client, montoUsd: sale.totalVenta })
+        `🔗 *Enlace seguro para reportar tu pago${pay.isPartial ? ' restante' : ''} (datos protegidos):*`,
+        buildPaymentLinkUrl({ token: secureToken })
       ];
   return [
     `🥚 *${settings?.nombreGranja || 'Granja Avícola La Costa'}*`,
     `Hola ${nombre}, te comparto el detalle de tu pedido:`,
     `• Fecha: ${formatShortDateES(sale.fecha)}`,
     `• Producto: ${sale.cantidad} ${sale.unidad}(s) Huevo Tipo ${sale.tipoHuevo} (${formatNumber(sale.totalCartones, 1)} cart.)`,
-    `• Total: *${formatMoney(sale.totalVenta, settings)}*${tasaHoy > 0 && sale.estado !== 'Pagado' ? ` (Ref. hoy: ${formatBs(sale.totalVenta, tasaHoy)} @ ${formatRate(tasaHoy)})` : ''}`,
+    `• Total pedido: ${formatMoney(pay.totalUsd, settings)}`,
+    ...(pay.isPartial ? [
+      `• Abonado: *−${formatMoney(pay.pagadoUsd, settings)}*`,
+      `• *Resta por pagar: ${formatMoney(pay.saldoUsd, settings)}*${tasaHoy > 0 ? ` (Ref. hoy: ${formatBs(pay.saldoUsd, tasaHoy)} @ ${formatRate(tasaHoy)})` : ''}`
+    ] : [
+      `• ${pay.isPaid ? 'Total' : 'Por pagar'}: *${formatMoney(pay.totalUsd, settings)}*${tasaHoy > 0 && !pay.isPaid ? ` (Ref. hoy: ${formatBs(pay.totalUsd, tasaHoy)} @ ${formatRate(tasaHoy)})` : ''}`
+    ]),
     `• ${statusLine}`,
     ...pmLines,
     ...payLinkLines,
@@ -181,21 +174,28 @@ function buildSaleWhatsAppMessage(sale, settings, client = null) {
   ].join('\n');
 }
 
-function buildDebtorWhatsAppMessage(debtor, settings) {
+function buildDebtorWhatsAppMessage(debtor, settings, payToken = '') {
   const tasaHoy = Number(settings?.tasaBCV) || 0;
   const pendingLines = (debtor.ventas || [])
-    .filter((v) => v.estado !== 'Pagado')
+    .filter((v) => !getSalePaymentSummary(v).isPaid)
     .slice(0, 6)
-    .map((v) => `  - ${formatShortDateES(v.fecha)}: ${v.cantidad} ${v.unidad}(s) Tipo ${v.tipoHuevo} (${formatMoney(v.totalVenta, settings)})`);
+    .map((v) => {
+      const pay = getSalePaymentSummary(v);
+      const abonoTxt = pay.isPartial ? ` · Abonado ${formatMoney(pay.pagadoUsd, settings)} · Resta ${formatMoney(pay.saldoUsd, settings)}` : ` (${formatMoney(pay.saldoUsd, settings)})`;
+      return `  - ${formatShortDateES(v.fecha)}: ${v.cantidad} ${v.unidad}(s) Tipo ${v.tipoHuevo}${abonoTxt}`;
+    });
+  const secureToken = String(payToken || debtor?.payToken || '').trim();
   return [
     `🥚 *${settings?.nombreGranja || 'Granja Avícola La Costa'}*`,
     `Hola ${debtor.nombre}, te enviamos tu estado de cuenta:`,
     ...pendingLines,
-    `*Saldo total pendiente: ${formatMoney(debtor.saldoPendiente, settings)}*${tasaHoy > 0 ? ` (Ref. hoy: ${formatBs(debtor.saldoPendiente, tasaHoy)} @ ${formatRate(tasaHoy)})` : ''}`,
+    `*Saldo total restante: ${formatMoney(debtor.saldoPendiente, settings)}*${tasaHoy > 0 ? ` (Ref. hoy: ${formatBs(debtor.saldoPendiente, tasaHoy)} @ ${formatRate(tasaHoy)})` : ''}`,
     ...formatPagoMovilLines(settings),
-    ``,
-    `🔗 *Reporta tu pago / comprobante aquí:*`,
-    buildPaymentLinkUrl({ client: debtor, montoUsd: debtor.saldoPendiente }),
+    ...(secureToken ? [
+      ``,
+      `🔗 *Enlace seguro para reportar tu pago / abono:*`,
+      buildPaymentLinkUrl({ token: secureToken })
+    ] : []),
     `Quedamos atentos. ¡Muchas gracias!`
   ].join('\n');
 }
@@ -242,19 +242,32 @@ function buildWeeklyExecutiveReport(state) {
 function openCollectPaymentModal(sale, state) {
   if (!sale) return;
   const { settings } = state;
+  const pay = getSalePaymentSummary(sale);
+  if (pay.isPaid) {
+    showToast('Esta venta ya está pagada en su totalidad');
+    return;
+  }
   const rInfo = getSaleRateInfo(sale, state);
   const todayISO = getTodayISO();
   const defaultRate = Math.round((Number(settings?.tasaBCV) || rInfo.tasaVenta || 0) * 100) / 100;
-  const totalUsd = Number(sale.totalVenta) || 0;
-  let proofDataUrl = sale.comprobantePago || '';
+  const totalUsd = pay.totalUsd;
+  const pagadoAntesUsd = pay.pagadoUsd;
+  const saldoActualUsd = pay.saldoUsd;
+  let proofDataUrl = '';
 
-  openModal(`Registrar Cobro — ${sale.clienteNombre || 'Cliente'}`, `
+  openModal(`Registrar Cobro / Abono — ${sale.clienteNombre || 'Cliente'}`, `
     <form id="modal-collect-form" class="modal-form">
       <div class="sync-info-box">
         <div><strong>Venta:</strong> ${formatShortDateES(sale.fecha)} · ${sale.cantidad} ${sale.unidad}(s) Tipo ${escapeHtml(sale.tipoHuevo)}</div>
-        <div><strong>Total USD:</strong> ${formatMoney(totalUsd, settings)}</div>
+        <div class="small">Total pedido: <strong>${formatMoney(totalUsd, settings)}</strong>${pagadoAntesUsd > 0 ? ` · Ya abonado: <strong class="text-green">${formatMoney(pagadoAntesUsd, settings)}</strong>` : ''}</div>
+        <div class="small">Saldo pendiente actual: <strong class="text-red">${formatMoney(saldoActualUsd, settings)}</strong>${defaultRate > 0 ? ` (${formatBs(saldoActualUsd, defaultRate)} @ ${formatRate(defaultRate)})` : ''}</div>
         <div class="small muted">Tasa día de venta: <strong>${formatRate(rInfo.tasaVenta)}</strong> → ${formatBsAmount(rInfo.totalBsVenta)}</div>
       </div>
+
+      <label class="field">
+        <span>Monto a cobrar / abonar (USD) — máx. ${formatMoney(saldoActualUsd, settings)}</span>
+        <input type="number" id="mc-pay-monto" min="0.01" max="${saldoActualUsd.toFixed(2)}" step="0.01" inputmode="decimal" value="${saldoActualUsd.toFixed(2)}" required />
+      </label>
 
       <div class="form-row-2">
         <label class="field">
@@ -262,7 +275,7 @@ function openCollectPaymentModal(sale, state) {
           <input type="date" id="mc-pay-fecha" value="${todayISO}" required />
         </label>
         <label class="field">
-          <span>Tasa BCV cobro (Bs. / USD)</span>
+          <span>Tasa del día (Bs. / USD)</span>
           <input type="number" id="mc-pay-tasa" min="0.01" step="any" inputmode="decimal" value="${defaultRate}" required />
         </label>
       </div>
@@ -270,34 +283,31 @@ function openCollectPaymentModal(sale, state) {
       <div class="live-summary-bar">
         <div>
           <span class="muted small">Monto cobrado (Bs.)</span>
-          <strong id="mc-pay-bs-total">${formatBs(totalUsd, defaultRate)}</strong>
+          <strong id="mc-pay-bs-total">${formatBs(saldoActualUsd, defaultRate)}</strong>
         </div>
         <div class="text-right">
-          <span class="muted small">Dif. vs día de venta</span>
-          <strong id="mc-pay-diff-bs">${(() => {
-            const diff = (totalUsd * defaultRate) - rInfo.totalBsVenta;
-            return `${diff >= 0 ? '+' : ''}${formatBsAmount(diff)}`;
-          })()}</strong>
+          <span class="muted small" id="mc-pay-rem-lbl">✅ Liquida venta</span>
+          <strong id="mc-pay-rem-val" class="text-green">${formatMoney(0, settings)}</strong>
         </div>
       </div>
 
       <div class="form-row-2">
         <label class="field">
           <span>N° de referencia (opcional)</span>
-          <input type="text" id="mc-pay-ref" maxlength="60" value="${escapeHtml(sale.referenciaPago || '')}" placeholder="Ej: 00458912" />
+          <input type="text" id="mc-pay-ref" maxlength="60" value="" placeholder="Ej: 00458912" />
         </label>
         <div class="field">
           <span>Comprobante (opcional)</span>
           <label class="btn btn-secondary btn-block btn-file" style="min-height:46px;justify-content:center;">
-            <span id="mc-pay-photo-lbl">${proofDataUrl ? '🔄 Cambiar foto' : '📷 Subir foto'}</span>
+            <span id="mc-pay-photo-lbl">📷 Subir foto</span>
             <input type="file" id="mc-pay-photo" accept="image/*" hidden />
           </label>
         </div>
       </div>
 
-      <div id="mc-pay-preview-box" style="${proofDataUrl ? '' : 'display:none;'}">
+      <div id="mc-pay-preview-box" style="display:none;">
         <div class="proof-preview-wrap">
-          <img id="mc-pay-preview-img" src="${proofDataUrl}" alt="Comprobante" class="proof-preview-thumb" />
+          <img id="mc-pay-preview-img" src="" alt="Comprobante" class="proof-preview-thumb" />
           <button type="button" class="btn btn-ghost-danger btn-xs" id="mc-pay-clear-photo">✕ Quitar foto</button>
         </div>
       </div>
@@ -307,21 +317,33 @@ function openCollectPaymentModal(sale, state) {
         <input type="text" id="mc-pay-notas" maxlength="200" placeholder="Ej: Pago móvil Banco Caribe" />
       </label>
 
-      <button type="submit" class="btn btn-pay btn-lg btn-block">✅ Confirmar Cobro y Guardar Tasa</button>
+      <button type="submit" class="btn btn-pay btn-lg btn-block" id="mc-pay-submit-btn">✅ Confirmar Pago Total (${formatMoney(saldoActualUsd, settings)})</button>
     </form>
   `, (sheet) => {
+    const montoInp = sheet.querySelector('#mc-pay-monto');
     const tasaInp = sheet.querySelector('#mc-pay-tasa');
     const bsOut = sheet.querySelector('#mc-pay-bs-total');
-    const diffOut = sheet.querySelector('#mc-pay-diff-bs');
+    const remLbl = sheet.querySelector('#mc-pay-rem-lbl');
+    const remVal = sheet.querySelector('#mc-pay-rem-val');
+    const submitBtn = sheet.querySelector('#mc-pay-submit-btn');
+
     const updatePreview = () => {
+      const m = Math.max(0, Number(montoInp?.value) || 0);
       const rate = Number(tasaInp?.value) || 0;
-      if (bsOut) bsOut.textContent = formatBs(totalUsd, rate);
-      if (diffOut) {
-        const diff = (totalUsd * rate) - rInfo.totalBsVenta;
-        diffOut.textContent = `${diff >= 0 ? '+' : ''}${formatBsAmount(diff)}`;
-        diffOut.className = diff >= 0 ? 'text-green' : 'text-red';
+      const rem = Math.round(Math.max(0, saldoActualUsd - m) * 100) / 100;
+      if (bsOut) bsOut.textContent = formatBs(m, rate);
+      if (remLbl) remLbl.textContent = rem > 0.009 ? '🟡 Abono parcial — Restará' : '✅ Liquida venta';
+      if (remVal) {
+        remVal.className = rem > 0.009 ? 'text-amber' : 'text-green';
+        remVal.textContent = `${formatMoney(rem, settings)}${rate > 0 && rem > 0.009 ? ` (${formatBs(rem, rate)})` : ''}`;
+      }
+      if (submitBtn) {
+        submitBtn.textContent = rem > 0.009
+          ? `✅ Registrar Abono (${formatMoney(m, settings)})`
+          : `✅ Confirmar Pago Total (${formatMoney(m, settings)})`;
       }
     };
+    montoInp?.addEventListener('input', updatePreview);
     tasaInp?.addEventListener('input', updatePreview);
 
     sheet.querySelector('#mc-pay-photo')?.addEventListener('change', async (ev) => {
@@ -350,18 +372,48 @@ function openCollectPaymentModal(sale, state) {
 
     sheet.querySelector('#modal-collect-form')?.addEventListener('submit', async (ev) => {
       ev.preventDefault();
+      const montoUsd = Math.round((Number(montoInp?.value) || 0) * 100) / 100;
       const fechaCobro = sheet.querySelector('#mc-pay-fecha')?.value || todayISO;
-      const tasaCobro = Number(sheet.querySelector('#mc-pay-tasa')?.value) || defaultRate;
+      const tasaCobro = Number(tasaInp?.value) || defaultRate;
       const referenciaPago = sheet.querySelector('#mc-pay-ref')?.value || '';
       const notasPago = sheet.querySelector('#mc-pay-notas')?.value || '';
-      await store.markSalePaid(sale.id, fechaCobro, {
+      if (montoUsd <= 0) {
+        showToast('El monto debe ser mayor a $0.00', 'warning');
+        return;
+      }
+      if (montoUsd > saldoActualUsd + 0.01) {
+        showToast(`El monto no puede superar el saldo pendiente (${formatMoney(saldoActualUsd, settings)})`, 'warning');
+        return;
+      }
+      const res = await store.addSalePayment(sale.id, {
+        fechaCobro,
+        montoUsd,
         tasaCobro,
         referenciaPago,
         comprobantePago: proofDataUrl,
         notasPago
       });
       closeModal();
-      showToast(`¡Cobro registrado! ${formatMoney(totalUsd, settings)} (${formatBs(totalUsd, tasaCobro)} @ ${formatRate(tasaCobro)})`);
+      const snapAfter = store.getSnapshot();
+      if (res && res.saldoRestante > 0.009) {
+        const ensured = await store.ensureSalePayToken(sale.id);
+        const matchedCli = (snapAfter.clients || []).find((c) => c.id === sale.clienteId || c.nombre === sale.clienteNombre);
+        showToast(`✅ Abono registrado (${formatMoney(res.abono.montoUsd, snapAfter.settings)}). Resta ${formatMoney(res.saldoRestante, snapAfter.settings)}`);
+        openRemainingBalanceShareModal({
+          clienteNombre: sale.clienteNombre || 'Cliente',
+          clienteTelefono: matchedCli?.telefono || '',
+          resumen: `${sale.cantidad} ${sale.unidad}(s) Tipo ${sale.tipoHuevo}`,
+          totalVentaUsd: totalUsd,
+          pagadoAcumuladoUsd: Math.round((pagadoAntesUsd + res.abono.montoUsd) * 100) / 100,
+          montoAbonoUsd: res.abono.montoUsd,
+          tasaAbono: tasaCobro,
+          saldoRestanteUsd: res.saldoRestante,
+          payToken: ensured?.payToken || '',
+          settings: snapAfter.settings
+        });
+      } else {
+        showToast(`¡Cobro total registrado! ${formatMoney(montoUsd, snapAfter.settings)} (${formatBs(montoUsd, tasaCobro)} @ ${formatRate(tasaCobro)})`);
+      }
     });
   });
 }
@@ -405,12 +457,13 @@ export function renderVentasView(container, state, uiState) {
   const totalVentaCalc = (Number(uiState.saleCantidad) || 0) * (Number(uiState.salePrecioManual) || 0);
   const tasaActual = Number(uiState.saleTasaBCV) || defaultBcv;
 
-  const pendingCount = sales.filter((s) => s.estado !== 'Pagado').length;
+  const pendingCount = sales.filter((s) => !getSalePaymentSummary(s).isPaid).length;
 
   const filteredSales = [...sales]
     .filter((s) => {
-      if (uiState.salesFilter === 'Pendiente' && s.estado === 'Pagado') return false;
-      if (uiState.salesFilter === 'Pagado' && s.estado !== 'Pagado') return false;
+      const isPaid = getSalePaymentSummary(s).isPaid;
+      if (uiState.salesFilter === 'Pendiente' && isPaid) return false;
+      if (uiState.salesFilter === 'Pagado' && !isPaid) return false;
       if (uiState.salesSearch.trim()) {
         const q = uiState.salesSearch.trim().toLowerCase();
         return (s.clienteNombre || '').toLowerCase().includes(q) ||
@@ -460,8 +513,10 @@ export function renderVentasView(container, state, uiState) {
                 <div class="client-top">
                   <div>
                     <strong class="client-name">${escapeHtml(pay.clienteNombre)}</strong>
+                    ${pay.esParcial ? `<span class="badge badge-amber">Abono parcial</span>` : `<span class="badge badge-green">Pago total</span>`}
                     ${pay.clienteTelefono ? `<div class="small muted">📱 ${escapeHtml(pay.clienteTelefono)}</div>` : ''}
                     ${pay.saleResumen ? `<div class="small muted">Venta: ${escapeHtml(pay.saleResumen)}</div>` : ''}
+                    ${pay.esParcial && pay.saldoDespuesEstimadoUsd > 0 ? `<div class="small text-amber">Restaría aprox.: <strong>${formatMoney(pay.saldoDespuesEstimadoUsd, settings)}</strong></div>` : ''}
                   </div>
                   <div class="text-right">
                     <strong class="text-green">${formatMoney(pay.montoUsd, settings)}</strong>
@@ -475,7 +530,7 @@ export function renderVentasView(container, state, uiState) {
                 </div>
                 ${pay.notas ? `<div class="list-note">📝 ${escapeHtml(pay.notas)}</div>` : ''}
                 <div class="order-actions">
-                  <button type="button" class="btn btn-pay btn-sm" data-confirm-payment-report="${escapeHtml(pay.id)}">✅ Confirmar Cobro</button>
+                  <button type="button" class="btn btn-pay btn-sm" data-confirm-payment-report="${escapeHtml(pay.id)}">✅ Revisar y Aprobar</button>
                   <button type="button" class="btn btn-ghost-danger btn-sm" data-dismiss-payment-report="${escapeHtml(pay.id)}" title="Descartar aviso">✕ Descartar</button>
                 </div>
               </div>
@@ -694,44 +749,59 @@ export function renderVentasView(container, state, uiState) {
           <div class="list-stack">
             ${filteredSales.slice(0, 40).map((s) => {
               const rInfo = getSaleRateInfo(s, state);
-              const rateChangedOnPay = s.estado === 'Pagado' && rInfo.tasaCobro > 0 && rInfo.tasaVenta > 0 && Math.abs(rInfo.tasaCobro - rInfo.tasaVenta) >= 0.01;
+              const pay = getSalePaymentSummary(s);
+              const rateChangedOnPay = pay.isPaid && rInfo.tasaCobro > 0 && rInfo.tasaVenta > 0 && Math.abs(rInfo.tasaCobro - rInfo.tasaVenta) >= 0.01;
+              const badgeClass = pay.isPaid ? 'badge-green' : 'badge-amber';
+              const badgeText = pay.isPaid
+                ? '✅ Pagado'
+                : (pay.isPartial ? `🟡 Parcial · Resta ${formatMoney(pay.saldoUsd, settings)}` : '⏳ Pendiente');
               return `
-              <div class="list-item sale-item ${s.estado === 'Pagado' ? 'sale-paid' : 'sale-pending'}">
+              <div class="list-item sale-item ${pay.isPaid ? 'sale-paid' : 'sale-pending'}">
                 <div class="list-item-main">
                   <div class="list-title">
                     <strong>${escapeHtml(s.clienteNombre || 'Cliente General')}</strong>
-                    <span class="badge ${s.estado === 'Pagado' ? 'badge-green' : 'badge-amber'}">
-                      ${s.estado === 'Pagado' ? '✅ Pagado' : '⏳ Pendiente'}
-                    </span>
+                    <span class="badge ${badgeClass}">${badgeText}</span>
                     ${s.referenciaPago ? `<span class="badge badge-neutral">Ref: ${escapeHtml(s.referenciaPago)}</span>` : ''}
                   </div>
                   <div class="list-sub">
-                    ${formatShortDateES(s.fecha)} · <strong>${s.cantidad} ${s.unidad}(s)</strong> Tipo ${s.tipoHuevo} (${formatNumber(s.totalCartones, 1)} cart.) · <strong>${formatMoney(s.totalVenta, settings)}</strong>
+                    ${formatShortDateES(s.fecha)} · <strong>${s.cantidad} ${s.unidad}(s)</strong> Tipo ${s.tipoHuevo} (${formatNumber(s.totalCartones, 1)} cart.) · <strong>${formatMoney(pay.totalUsd, settings)}</strong>
+                    ${pay.isPartial ? ` · Abonado: <strong class="text-green">${formatMoney(pay.pagadoUsd, settings)}</strong> · Resta: <strong class="text-red">${formatMoney(pay.saldoUsd, settings)}</strong>` : ''}
                   </div>
                   <div class="rate-line-strip">
                     <span class="rate-pill">
                       Venta: <strong>${formatRate(rInfo.tasaVenta)}</strong> → <strong>${formatBsAmount(rInfo.totalBsVenta)}</strong>${rInfo.exactVenta ? '' : ' <small>(ref.)</small>'}
                     </span>
-                    ${s.estado === 'Pagado' ? `
+                    ${pay.isPaid ? `
                       <span class="rate-pill rate-pill-paid">
                         Cobrado${s.fechaCobro ? ` ${formatShortDateES(s.fechaCobro)}` : ''}: <strong>${formatRate(rInfo.tasaCobro)}</strong> → <strong>${formatBsAmount(rInfo.totalBsCobro)}</strong>
                         ${rateChangedOnPay ? ` <small class="${rInfo.diffBs >= 0 ? 'text-green' : 'text-red'}">(${rInfo.diffBs >= 0 ? '+' : ''}${formatBsAmount(rInfo.diffBs)})</small>` : ''}
                       </span>
-                    ` : (defaultBcv > 0 && rInfo.tasaVenta > 0 && Math.abs(defaultBcv - rInfo.tasaVenta) >= 0.01 ? `
+                    ` : (defaultBcv > 0 ? `
                       <span class="rate-pill rate-pill-today">
-                        Hoy (${formatRate(defaultBcv)}): <strong>${formatBs(s.totalVenta, defaultBcv)}</strong>
+                        ${pay.isPartial ? 'Resta hoy' : 'Hoy'} (${formatRate(defaultBcv)}): <strong>${formatBs(pay.saldoUsd, defaultBcv)}</strong>
                       </span>
                     ` : '')}
                   </div>
+                  ${pay.abonos.length > 0 && !pay.isPaid ? `
+                    <div class="small mt-xs" style="display:flex;flex-direction:column;gap:2px;">
+                      ${pay.abonos.map((a) => `
+                        <span class="muted">
+                          ✅ Abono ${formatShortDateES(a.fecha)}: <strong class="text-green">${formatMoney(a.montoUsd, settings)}</strong>
+                          ${a.tasaBCV > 0 ? ` (${formatBsAmount(a.montoBs || (a.montoUsd * a.tasaBCV))} @ ${formatRate(a.tasaBCV)})` : ''}
+                          ${a.referenciaPago ? ` · Ref: ${escapeHtml(a.referenciaPago)}` : ''}
+                        </span>
+                      `).join('')}
+                    </div>
+                  ` : ''}
                   ${s.notas ? `<div class="list-note">📝 ${escapeHtml(s.notas)}</div>` : ''}
                   ${s.comprobantePago ? `<div class="mt-xs"><button type="button" class="btn btn-secondary btn-xs" data-view-sale-proof="${escapeHtml(s.id)}">🖼️ Ver comprobante</button></div>` : ''}
                 </div>
                 <div class="list-actions">
-                  ${s.estado !== 'Pagado' ? `
+                  ${!pay.isPaid ? `
                     <button type="button" class="btn btn-pay" data-pay-sale="${escapeHtml(s.id)}">
-                      💰 Pagar
+                      ${pay.isPartial ? '💰 Abonar' : '💰 Pagar'}
                     </button>
-                    <button type="button" class="btn btn-secondary btn-sm" data-link-sale="${escapeHtml(s.id)}" title="Copiar link de cobro">🔗 Link</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-link-sale="${escapeHtml(s.id)}" title="Copiar link de cobro seguro">🔗 Link</button>
                   ` : ''}
                   <button type="button" class="btn btn-secondary btn-sm" data-wa-sale="${escapeHtml(s.id)}" title="Enviar nota / cobro por WhatsApp">📲 WA</button>
                   <button type="button" class="btn btn-ghost-danger btn-sm" data-del-sale="${escapeHtml(s.id)}" title="Eliminar venta">🗑️</button>
@@ -929,12 +999,11 @@ export function renderVentasView(container, state, uiState) {
   });
 
   container.querySelectorAll('[data-confirm-payment-report]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', () => {
       const snap = store.getSnapshot();
       const pay = (snap.paymentReports || []).find((p) => p.id === btn.dataset.confirmPaymentReport);
       if (!pay) return;
-      await store.confirmPaymentReport(pay.id);
-      showToast(`✅ Pago confirmado de ${pay.clienteNombre} (${formatMoney(pay.montoUsd, snap.settings)})`);
+      openConfirmPaymentReportModal(pay, snap);
     });
   });
 
@@ -967,44 +1036,54 @@ export function renderVentasView(container, state, uiState) {
     });
   });
 
+  const openSalePaymentLinkModal = async (saleId) => {
+    const snap = store.getSnapshot();
+    const sOrig = (snap.sales || []).find((x) => x.id === saleId);
+    if (!sOrig) return;
+    const ensured = await store.ensureSalePayToken(sOrig.id);
+    const liveSnap = store.getSnapshot();
+    const s = ensured || sOrig;
+    const pay = getSalePaymentSummary(s);
+    const matchedClient = (liveSnap.clients || []).find((c) => c.id === s.clienteId || c.nombre === s.clienteNombre);
+    const link = buildPaymentLinkUrl({ token: s.payToken });
+    const tasaHoy = Number(liveSnap.settings?.tasaBCV) || 0;
+    openModal('🔗 Enlace Seguro de Cobro', `
+      <div class="list-stack">
+        <p class="small muted">Enlace protegido para <strong>${escapeHtml(s.clienteNombre || 'el cliente')}</strong>. No expone nombre, teléfono ni monto en la URL. El cliente solo podrá ver su pedido y editar el valor a pagar.</p>
+        <div class="sync-info-box">
+          <div class="small"><strong>Total pedido:</strong> ${formatMoney(pay.totalUsd, liveSnap.settings)}${pay.isPartial ? ` · Abonado: <strong class="text-green">−${formatMoney(pay.pagadoUsd, liveSnap.settings)}</strong>` : ''}</div>
+          <div><strong>${pay.isPartial ? 'Resta por pagar:' : 'Monto a pagar:'}</strong> <strong class="text-red">${formatMoney(pay.saldoUsd, liveSnap.settings)}</strong> ${tasaHoy > 0 ? `(${formatBs(pay.saldoUsd, tasaHoy)} @ ${formatRate(tasaHoy)})` : ''}</div>
+        </div>
+        <label class="field">
+          <span>Enlace seguro (token privado)</span>
+          <input type="text" readonly value="${escapeHtml(link)}" id="pay-link-copy-input" />
+        </label>
+        <div class="form-row-2">
+          <button type="button" class="btn btn-secondary btn-block" id="btn-copy-sale-paylink">📋 Copiar Link</button>
+          <button type="button" class="btn btn-primary btn-block" id="btn-wa-sale-paylink">📲 Enviar por WA</button>
+        </div>
+      </div>
+    `, (sheet) => {
+      sheet.querySelector('#btn-copy-sale-paylink')?.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(link);
+          showToast('Link seguro de cobro copiado');
+        } catch {
+          sheet.querySelector('#pay-link-copy-input')?.select();
+          document.execCommand?.('copy');
+          showToast('Link copiado');
+        }
+      });
+      sheet.querySelector('#btn-wa-sale-paylink')?.addEventListener('click', () => {
+        const msg = buildSaleWhatsAppMessage(s, liveSnap.settings, matchedClient, s.payToken);
+        openWhatsAppMessage(matchedClient?.telefono || '', msg);
+      });
+    });
+  };
+
   container.querySelectorAll('[data-link-sale]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const snap = store.getSnapshot();
-      const s = (snap.sales || []).find((x) => x.id === btn.dataset.linkSale);
-      if (!s) return;
-      const matchedClient = clientesConSaldo.find((c) => c.id === s.clienteId || c.nombre === s.clienteNombre);
-      const link = buildPaymentLinkUrl({ sale: s, client: matchedClient, montoUsd: s.totalVenta });
-      openModal('🔗 Link de Cobro / Reportar Pago', `
-        <div class="list-stack">
-          <p class="small muted">Comparte este enlace con <strong>${escapeHtml(s.clienteNombre || 'el cliente')}</strong> para que envíe su número de referencia y foto de pago (opcional) directo a tu app.</p>
-          <div class="sync-info-box">
-            <div><strong>Monto:</strong> ${formatMoney(s.totalVenta, snap.settings)} ${defaultBcv > 0 ? `(${formatBs(s.totalVenta, defaultBcv)} @ ${formatRate(defaultBcv)})` : ''}</div>
-          </div>
-          <label class="field">
-            <span>Enlace de cobro</span>
-            <input type="text" readonly value="${escapeHtml(link)}" id="pay-link-copy-input" />
-          </label>
-          <div class="form-row-2">
-            <button type="button" class="btn btn-secondary btn-block" id="btn-copy-sale-paylink">📋 Copiar Link</button>
-            <button type="button" class="btn btn-primary btn-block" id="btn-wa-sale-paylink">📲 Enviar por WA</button>
-          </div>
-        </div>
-      `, (sheet) => {
-        sheet.querySelector('#btn-copy-sale-paylink')?.addEventListener('click', async () => {
-          try {
-            await navigator.clipboard.writeText(link);
-            showToast('Link de cobro copiado');
-          } catch {
-            sheet.querySelector('#pay-link-copy-input')?.select();
-            document.execCommand?.('copy');
-            showToast('Link copiado');
-          }
-        });
-        sheet.querySelector('#btn-wa-sale-paylink')?.addEventListener('click', () => {
-          const msg = buildSaleWhatsAppMessage(s, snap.settings, matchedClient);
-          openWhatsAppMessage(matchedClient?.telefono || '', msg);
-        });
-      });
+      await openSalePaymentLinkModal(btn.dataset.linkSale);
     });
   });
 
@@ -1278,21 +1357,70 @@ export function renderVentasView(container, state, uiState) {
   });
 
   container.querySelectorAll('[data-wa-sale]').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       const snap = store.getSnapshot();
       const s = snap.sales.find((x) => x.id === btn.dataset.waSale);
       if (!s) return;
+      const pay = getSalePaymentSummary(s);
       const matchedClient = clientesConSaldo.find((c) => c.id === s.clienteId || c.nombre === s.clienteNombre);
-      const msg = buildSaleWhatsAppMessage(s, snap.settings, matchedClient);
-      openWhatsAppMessage(matchedClient?.telefono || '', msg);
+      if (pay.isPaid || (s.payToken && String(s.payToken).length >= 16)) {
+        const msg = buildSaleWhatsAppMessage(s, snap.settings, matchedClient, s.payToken);
+        openWhatsAppMessage(matchedClient?.telefono || '', msg);
+      } else {
+        await openSalePaymentLinkModal(s.id);
+      }
     });
   });
 
+  const openDebtorShareModal = async (debtor) => {
+    if (!debtor) return;
+    const ensured = await store.ensureClientPayToken(debtor);
+    const liveSnap = store.getSnapshot();
+    const token = ensured?.payToken || '';
+    const link = buildPaymentLinkUrl({ token });
+    const tasaHoy = Number(liveSnap.settings?.tasaBCV) || 0;
+    const msg = buildDebtorWhatsAppMessage(debtor, liveSnap.settings, token);
+    openModal(`📲 Cobrar a ${debtor.nombre}`, `
+      <div class="list-stack">
+        <p class="small muted">Enlace seguro actualizado con las ventas pendientes y abonos aprobados. No expone datos personales en la URL.</p>
+        <div class="sync-info-box">
+          <div><strong>Saldo total restante:</strong> <strong class="text-red">${formatMoney(debtor.saldoPendiente, liveSnap.settings)}</strong> ${tasaHoy > 0 ? `(${formatBs(debtor.saldoPendiente, tasaHoy)} @ ${formatRate(tasaHoy)})` : ''}</div>
+        </div>
+        <label class="field">
+          <span>Enlace seguro (token privado)</span>
+          <input type="text" readonly value="${escapeHtml(link)}" id="debtor-link-copy-input" />
+        </label>
+        <div class="form-row-2">
+          <button type="button" class="btn btn-secondary btn-block" id="btn-copy-debtor-link">📋 Copiar Link</button>
+          <button type="button" class="btn btn-primary btn-block" id="btn-wa-debtor-send">📲 Enviar por WA</button>
+        </div>
+      </div>
+    `, (sheet) => {
+      sheet.querySelector('#btn-copy-debtor-link')?.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(link);
+          showToast('Link seguro de cobro copiado');
+        } catch {
+          sheet.querySelector('#debtor-link-copy-input')?.select();
+          document.execCommand?.('copy');
+          showToast('Link copiado');
+        }
+      });
+      sheet.querySelector('#btn-wa-debtor-send')?.addEventListener('click', () => {
+        openWhatsAppMessage(debtor.telefono || ensured?.telefono || '', msg);
+      });
+    });
+  };
+
   container.querySelectorAll('[data-wa-debtor]').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       const debtor = clientesConSaldo.find((c) => c.id === btn.dataset.waDebtor);
       if (!debtor) return;
-      openWhatsAppMessage(debtor.telefono || '', buildDebtorWhatsAppMessage(debtor, store.getSnapshot().settings));
+      if (debtor.payToken && String(debtor.payToken).length >= 16) {
+        openWhatsAppMessage(debtor.telefono || '', buildDebtorWhatsAppMessage(debtor, store.getSnapshot().settings, debtor.payToken));
+      } else {
+        await openDebtorShareModal(debtor);
+      }
     });
   });
 
@@ -1324,18 +1452,31 @@ export function renderVentasView(container, state, uiState) {
         </div>
         ${c.ventas.length === 0 ? '<p class="empty-state">Este cliente aún no tiene compras.</p>' : `
           <div class="list-stack">
-            ${c.ventas.map((v) => `
+            ${c.ventas.map((v) => {
+              const pay = getSalePaymentSummary(v);
+              const badgeTxt = pay.isPaid ? 'Pagado' : (pay.isPartial ? `Parcial · Resta ${formatMoney(pay.saldoUsd, settings)}` : 'Pendiente');
+              return `
               <div class="list-item">
                 <div class="list-item-main">
                   <div class="list-title">
                     <strong>${formatShortDateES(v.fecha)}</strong> · ${v.cantidad} ${v.unidad}(s) ${v.tipoHuevo}
-                    <span class="badge ${v.estado === 'Pagado' ? 'badge-green' : 'badge-amber'}">${v.estado}</span>
+                    <span class="badge ${pay.isPaid ? 'badge-green' : 'badge-amber'}">${badgeTxt}</span>
                   </div>
-                  <div class="list-sub">Total: <strong>${formatMoney(v.totalVenta, settings)}</strong>${v.fechaCobro ? ` · Cobrado ${formatShortDateES(v.fechaCobro)}` : ''}</div>
+                  <div class="list-sub">
+                    Total: <strong>${formatMoney(pay.totalUsd, settings)}</strong>
+                    ${pay.isPartial ? ` · Abonado: <strong class="text-green">${formatMoney(pay.pagadoUsd, settings)}</strong> · Resta: <strong class="text-red">${formatMoney(pay.saldoUsd, settings)}</strong>` : ''}
+                    ${v.fechaCobro ? ` · Últ. cobro ${formatShortDateES(v.fechaCobro)}` : ''}
+                  </div>
                 </div>
-                ${v.estado !== 'Pagado' ? `<button type="button" class="btn btn-pay btn-sm" data-modal-pay="${escapeHtml(v.id)}">💰 Pagar</button>` : ''}
+                ${!pay.isPaid ? `
+                  <div class="list-actions">
+                    <button type="button" class="btn btn-pay btn-sm" data-modal-pay="${escapeHtml(v.id)}">${pay.isPartial ? '💰 Abonar' : '💰 Pagar'}</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-modal-link="${escapeHtml(v.id)}" title="Link seguro">🔗</button>
+                  </div>
+                ` : ''}
               </div>
-            `).join('')}
+              `;
+            }).join('')}
           </div>
         `}
       `, (sheet) => {
@@ -1345,6 +1486,12 @@ export function renderVentasView(container, state, uiState) {
             const sale = snap.sales.find((s) => s.id === pbtn.dataset.modalPay);
             closeModal();
             if (sale) openCollectPaymentModal(sale, snap);
+          });
+        });
+        sheet.querySelectorAll('[data-modal-link]').forEach((lbtn) => {
+          lbtn.addEventListener('click', async () => {
+            closeModal();
+            await openSalePaymentLinkModal(lbtn.dataset.modalLink);
           });
         });
       });
@@ -1798,7 +1945,7 @@ export function renderFinanzasView(container, state, uiState) {
     btn.addEventListener('click', () => {
       const snap = store.getSnapshot();
       const debtor = cf.deudores.find((d) => d.id === btn.dataset.payDebtor);
-      const firstPending = debtor?.ventas?.find((v) => v.estado !== 'Pagado');
+      const firstPending = debtor?.ventas?.find((v) => !getSalePaymentSummary(v).isPaid);
       if (firstPending) {
         const liveSale = snap.sales.find((s) => s.id === firstPending.id) || firstPending;
         openCollectPaymentModal(liveSale, snap);
@@ -1807,10 +1954,13 @@ export function renderFinanzasView(container, state, uiState) {
   });
 
   container.querySelectorAll('[data-wa-fin-debtor]').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       const debtor = cf.deudores.find((d) => d.id === btn.dataset.waFinDebtor);
       if (!debtor) return;
-      openWhatsAppMessage(debtor.telefono || '', buildDebtorWhatsAppMessage(debtor, store.getSnapshot().settings));
+      const ensured = await store.ensureClientPayToken(debtor);
+      const liveSnap = store.getSnapshot();
+      const token = ensured?.payToken || debtor.payToken || '';
+      openWhatsAppMessage(debtor.telefono || ensured?.telefono || '', buildDebtorWhatsAppMessage(debtor, liveSnap.settings, token));
     });
   });
 

@@ -115,10 +115,17 @@ const EGG_TYPES = ['Extra', 'A', 'B', 'C'];
 const params = new URLSearchParams(window.location.search);
 const farmId = (params.get('farm') || 'avicola-leo').replace(/[^a-zA-Z0-9_-]/g, '') || 'avicola-leo';
 const ownerWa = (params.get('wa') || '').replace(/\D/g, '');
-const pageMode = params.get('mode') === 'pago' ? 'pago' : 'catalogo';
-const saleIdParam = String(params.get('sale') || '').trim();
-const clienteIdParam = String(params.get('cliente') || '').trim();
-const montoParam = Number(params.get('monto')) || 0;
+const payTokenParam = String(params.get('p') || '').trim();
+const isLegacyPagoMode = params.get('mode') === 'pago';
+const pageMode = (payTokenParam || isLegacyPagoMode) ? 'pago' : 'catalogo';
+
+// If an old vulnerable link with PII in query string was opened, strip PII from the URL immediately
+if (pageMode === 'pago' && (params.has('nombre') || params.has('tel') || params.has('monto') || params.has('sale') || params.has('cliente'))) {
+  const cleanUrl = new URL(window.location.href);
+  ['nombre', 'tel', 'monto', 'sale', 'cliente', 'mode'].forEach((k) => cleanUrl.searchParams.delete(k));
+  if (payTokenParam) cleanUrl.searchParams.set('p', payTokenParam);
+  window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search);
+}
 
 function getTodayLocalISO() {
   const d = new Date();
@@ -563,9 +570,7 @@ const paymentState = {
   error: null,
   submitting: false,
   submittedReport: null,
-  nombre: params.get('nombre') || '',
-  telefono: params.get('tel') || '',
-  montoUsd: montoParam > 0 ? montoParam : 0,
+  montoUsd: 0,
   referenciaPago: '',
   comprobantePago: '',
   notas: ''
@@ -578,7 +583,7 @@ function renderPaymentPortal() {
   if (!main) return;
 
   if (paymentState.loading) {
-    main.innerHTML = `<section class="card"><p class="empty-state">Cargando datos de pago en tiempo real...</p></section>`;
+    main.innerHTML = `<section class="card"><p class="empty-state">Cargando datos de pago de forma segura...</p></section>`;
     return;
   }
 
@@ -587,7 +592,7 @@ function renderPaymentPortal() {
       <section class="card">
         <h2>⚠️ No se pudo cargar el enlace de pago</h2>
         <p class="muted">${escapeHtml(paymentState.error || 'Verifica tu conexión e intenta nuevamente.')}</p>
-        <button type="button" class="btn btn-primary btn-block mt-sm" id="btn-retry-invoice">🔄 Reintentar</button>
+        ${payTokenParam ? `<button type="button" class="btn btn-primary btn-block mt-sm" id="btn-retry-invoice">🔄 Reintentar</button>` : ''}
       </section>
     `;
     main.querySelector('#btn-retry-invoice')?.addEventListener('click', loadInvoice);
@@ -597,6 +602,13 @@ function renderPaymentPortal() {
   const inv = paymentState.invoice;
   const settingsLike = { moneda: inv.moneda || '$' };
   const tasa = Number(inv.tasaBCV) || 0;
+  const totalVentaUsd = Math.round((Number(inv.totalVentaUsd ?? inv.montoUsd) || 0) * 100) / 100;
+  const montoPagadoUsd = Math.round((Number(inv.montoPagadoUsd) || 0) * 100) / 100;
+  const montoPagadoBs = Math.round((Number(inv.montoPagadoBs) || (tasa > 0 ? montoPagadoUsd * tasa : 0)) * 100) / 100;
+  const saldoActualUsd = Math.round((Number(inv.montoUsd) || 0) * 100) / 100;
+  const abonos = Array.isArray(inv.abonos) ? inv.abonos : [];
+  const isFullyPaid = inv.estado === 'Pagado' || saldoActualUsd <= 0.009;
+
   if (nameEl) nameEl.textContent = inv.nombreGranja || 'Granja Avícola La Costa';
   if (subEl) {
     subEl.textContent = `Reportar pago · Tasa hoy: ${tasa > 0 ? formatRate(tasa) : 'USD'}`;
@@ -604,10 +616,12 @@ function renderPaymentPortal() {
 
   if (paymentState.submittedReport) {
     const rep = paymentState.submittedReport;
+    const repCode = rep.code || String(rep.id || '').slice(-5).toUpperCase();
     const waText = [
-      `💳 *Pago Reportado #${rep.id.slice(-5).toUpperCase()} — ${inv.nombreGranja || 'Granja Avícola La Costa'}*`,
+      `💳 *Pago Reportado #${repCode} — ${inv.nombreGranja || 'Granja Avícola La Costa'}*`,
       `Cliente: ${rep.clienteNombre}`,
       `Monto: *${formatMoney(rep.montoUsd, settingsLike)}*${rep.tasaBCV > 0 ? ` (${formatBs(rep.montoUsd, rep.tasaBCV)} @ ${formatRate(rep.tasaBCV)})` : ''}`,
+      rep.esParcial ? `Tipo: Abono parcial (Restaría aprox.: ${formatMoney(rep.saldoDespuesEstimadoUsd, settingsLike)})` : `Tipo: Pago total`,
       rep.referenciaPago ? `Referencia: ${rep.referenciaPago}` : '',
       rep.comprobantePago ? `Comprobante: Adjunto en la app ✅` : '',
       rep.notas ? `Nota: ${rep.notas}` : ''
@@ -621,27 +635,33 @@ function renderPaymentPortal() {
         <div class="card-head">
           <div>
             <h2>✅ ¡Pago Notificado a la Granja!</h2>
-            <p class="muted">Código: #${escapeHtml(rep.id.slice(-5).toUpperCase())} · La granja recibió tu notificación</p>
+            <p class="muted">Código: #${escapeHtml(repCode)} · En espera de aprobación</p>
           </div>
           <span class="badge badge-green">Enviado</span>
         </div>
         <div class="live-summary-bar">
           <div>
-            <span class="muted small">Monto reportado</span>
+            <span class="muted small">${rep.esParcial ? 'Abono reportado' : 'Monto reportado'}</span>
             <strong>${formatMoney(rep.montoUsd, settingsLike)}</strong>
           </div>
           <div class="text-right">
-            <span class="muted small">${rep.tasaBCV > 0 ? `Tasa ${formatRate(rep.tasaBCV)}` : 'Estado'}</span>
+            <span class="muted small">${rep.tasaBCV > 0 ? `Tasa del día (${formatRate(rep.tasaBCV)})` : 'Estado'}</span>
             <strong>${rep.tasaBCV > 0 ? formatBs(rep.montoUsd, rep.tasaBCV) : 'Por confirmar'}</strong>
           </div>
         </div>
+        ${rep.esParcial ? `
+          <div class="sync-info-box mt-sm">
+            <div><strong>Saldo antes del abono:</strong> ${formatMoney(rep.saldoAntesUsd, settingsLike)}</div>
+            <div><strong>Restará al aprobar:</strong> <strong class="text-amber">${formatMoney(rep.saldoDespuesEstimadoUsd, settingsLike)}</strong>${tasa > 0 ? ` (${formatBs(rep.saldoDespuesEstimadoUsd, tasa)} @ ${formatRate(tasa)})` : ''}</div>
+          </div>
+        ` : ''}
         ${(rep.referenciaPago || rep.comprobantePago) ? `
           <div class="sync-info-box mt-sm">
             ${rep.referenciaPago ? `<div class="small">N° Referencia: <strong>${escapeHtml(rep.referenciaPago)}</strong></div>` : ''}
             ${rep.comprobantePago ? `<div class="mt-xs"><img src="${rep.comprobantePago}" alt="Comprobante" class="proof-preview-thumb" /></div>` : ''}
           </div>
         ` : ''}
-        <p class="small muted mt-sm">La administración verificará el respaldo en la app y confirmará tu pago. ¡Muchas gracias!</p>
+        <p class="small muted mt-sm">La administración verificará el respaldo y aprobará tu pago. El saldo restante se actualizará automáticamente en este mismo enlace.</p>
         <div class="form-row-2 mt-sm">
           <a class="btn btn-secondary btn-block" target="_blank" rel="noopener" href="${escapeHtml(waHref)}">📲 Avisar por WhatsApp</a>
           <a class="btn btn-primary btn-block" href="./pedir.html?farm=${encodeURIComponent(farmId)}">🥚 Ver Catálogo</a>
@@ -651,16 +671,39 @@ function renderPaymentPortal() {
     return;
   }
 
-  const montoDisplay = Number(paymentState.montoUsd) || 0;
+  const montoInputVal = Number(paymentState.montoUsd) || 0;
+  const clampedPreview = Math.min(saldoActualUsd, Math.max(0, montoInputVal));
+  const restaraPreview = Math.round(Math.max(0, saldoActualUsd - clampedPreview) * 100) / 100;
+  const isPartialInput = montoInputVal > 0 && restaraPreview > 0.009;
+  const badgeHtml = inv.estado === 'Pagado'
+    ? '<span class="badge badge-green">✅ Pagado Total</span>'
+    : (inv.estado === 'Parcial'
+      ? '<span class="badge badge-amber">🟡 Pago Parcial</span>'
+      : '<span class="badge badge-amber">⏳ Pendiente</span>');
 
   main.innerHTML = `
     <section class="card form-card">
       <div class="card-head">
         <div>
-          <h2>💳 Reportar Pago / Comprobante</h2>
-          <p class="muted">Tu aviso llegará directamente a la app de ${escapeHtml(inv.nombreGranja || 'la granja')}</p>
+          <h2>💳 ${isFullyPaid ? 'Detalle de Cuenta Pagada' : 'Reportar Pago / Abono'}</h2>
+          <p class="muted">Enlace seguro · Los datos del pedido y del cliente son de solo lectura</p>
         </div>
-        ${inv.estado === 'Pagado' ? '<span class="badge badge-green">Ya pagado</span>' : '<span class="badge badge-amber">Pendiente</span>'}
+        ${badgeHtml}
+      </div>
+
+      <div class="sync-info-box mb-sm" style="gap:4px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div>
+            <span class="small muted">Cliente</span>
+            <div style="font-size:1rem;"><strong>🔒 ${escapeHtml(inv.clienteNombre || 'Cliente')}</strong></div>
+          </div>
+          ${inv.clienteTelefonoMask ? `
+            <div class="text-right">
+              <span class="small muted">Teléfono (protegido)</span>
+              <div class="small"><strong>${escapeHtml(inv.clienteTelefonoMask)}</strong></div>
+            </div>
+          ` : ''}
+        </div>
       </div>
 
       ${(inv.items && inv.items.length > 0) ? `
@@ -669,76 +712,140 @@ function renderPaymentPortal() {
             <div class="list-item">
               <div class="list-item-main">
                 <div class="list-title"><strong>${escapeHtml(it.resumen)}</strong></div>
-                <div class="list-sub">${escapeHtml(it.fecha || '')}</div>
+                <div class="list-sub">
+                  ${escapeHtml(it.fecha || '')}
+                  ${it.pagadoUsd > 0 && it.saldoUsd > 0.009 ? ` · Abonado: <strong>${formatMoney(it.pagadoUsd, settingsLike)}</strong> · Resta: <strong>${formatMoney(it.saldoUsd, settingsLike)}</strong>` : ''}
+                </div>
               </div>
-              <strong>${formatMoney(it.montoUsd, settingsLike)}</strong>
+              <div class="text-right">
+                <strong>${formatMoney(it.montoUsd, settingsLike)}</strong>
+                ${tasa > 0 ? `<div class="small muted">${formatBs(it.montoUsd, tasa)}</div>` : ''}
+              </div>
             </div>
           `).join('')}
         </div>
       ` : ''}
 
-      <div class="live-summary-bar">
-        <div>
-          <span class="muted small">Saldo / Monto a pagar</span>
-          <strong id="pay-usd-summary">${formatMoney(montoDisplay, settingsLike)}</strong>
+      <div class="sync-info-box mb-sm" style="gap:6px;">
+        <div style="display:flex;justify-content:space-between;font-size:0.9rem;">
+          <span class="muted">Total del pedido</span>
+          <span><strong>${formatMoney(totalVentaUsd, settingsLike)}</strong>${tasa > 0 ? ` <span class="small muted">(${formatBs(totalVentaUsd, tasa)})</span>` : ''}</span>
         </div>
-        <div class="text-right">
-          <span class="muted small">${tasa > 0 ? `Tasa del día (${formatRate(tasa)})` : 'Moneda'}</span>
-          <strong id="pay-bs-summary">${tasa > 0 ? formatBs(montoDisplay, tasa) : 'Dólares (USD)'}</strong>
+        ${montoPagadoUsd > 0 ? `
+          <div style="display:flex;justify-content:space-between;font-size:0.9rem;">
+            <span class="text-green">Abonos aprobados</span>
+            <span class="text-green"><strong>−${formatMoney(montoPagadoUsd, settingsLike)}</strong>${montoPagadoBs > 0 ? ` <span class="small">(Bs. ${montoPagadoBs.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})</span>` : ''}</span>
+          </div>
+        ` : ''}
+        <div style="display:flex;justify-content:space-between;align-items:center;padding-top:6px;border-top:1px solid var(--border);font-size:1rem;">
+          <span><strong>${isFullyPaid ? 'Saldo pendiente' : 'Resta por pagar'}</strong></span>
+          <div class="text-right">
+            <strong class="${isFullyPaid ? 'text-green' : 'text-red'}">${formatMoney(saldoActualUsd, settingsLike)}</strong>
+            ${tasa > 0 ? `<div class="small muted"><strong>${formatBs(saldoActualUsd, tasa)}</strong> · Tasa del día (${formatRate(tasa)})</div>` : ''}
+          </div>
         </div>
       </div>
 
-      ${renderPagoMovilBox(inv)}
-
-      <form id="form-public-payment" novalidate class="mt-sm">
-        <div class="form-row-2">
-          <label class="field">
-            <span>Tu Nombre o Negocio *</span>
-            <input type="text" id="pay-nombre" maxlength="80" value="${escapeHtml(paymentState.nombre)}" placeholder="Ej: Abasto El Sol" required />
-          </label>
-          <label class="field">
-            <span>WhatsApp / Teléfono</span>
-            <input type="tel" id="pay-tel" maxlength="20" inputmode="tel" value="${escapeHtml(paymentState.telefono)}" placeholder="Ej: 04141234567" />
-          </label>
+      ${abonos.length > 0 ? `
+        <div class="sync-info-box mb-sm" style="background:#ECFDF5;border-color:#A7F3D0;">
+          <strong class="small text-green">✅ Pagos / Abonos ya aprobados (${abonos.length})</strong>
+          ${abonos.map((a) => `
+            <div class="small" style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <span>${escapeHtml(a.fecha || '')}${a.referenciaPago ? ` · Ref: <strong>${escapeHtml(a.referenciaPago)}</strong>` : ''}</span>
+              <span><strong>${formatMoney(a.montoUsd, settingsLike)}</strong>${a.tasaBCV > 0 ? ` · Bs. ${Number(a.montoBs || (a.montoUsd * a.tasaBCV)).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} @ ${formatRate(a.tasaBCV)}` : ''}</span>
+            </div>
+          `).join('')}
         </div>
+      ` : ''}
 
-        <label class="field">
-          <span>Monto pagado (USD)</span>
-          <input type="number" id="pay-monto" min="0" step="0.01" inputmode="decimal" value="${montoDisplay || ''}" placeholder="Ej: 15.00" />
-        </label>
+      ${inv.pendingReportsCount > 0 ? `
+        <div class="stock-guard guard-warn mb-sm">
+          <div>ℹ️ Tienes <strong>${inv.pendingReportsCount}</strong> pago(s) reportado(s) por <strong>${formatMoney(inv.pendingReportsUsd, settingsLike)}</strong> en revisión. Apenas la granja lo apruebe, se descontará de tu saldo.</div>
+        </div>
+      ` : ''}
 
-        ${renderOptionalProofFields({
-          refValue: paymentState.referenciaPago,
-          proofDataUrl: paymentState.comprobantePago,
-          idPrefix: 'pay'
-        })}
+      ${isFullyPaid ? `
+        <div class="sync-info-box" style="background:#ECFDF5;border-color:#A7F3D0;text-align:center;padding:16px;">
+          <strong class="text-green" style="font-size:1.05rem;">✅ ¡Este pedido ya está pagado en su totalidad!</strong>
+          <p class="small muted" style="margin:4px 0 0;">No tienes saldo pendiente por reportar. ¡Gracias por tu compra!</p>
+        </div>
+        <a class="btn btn-primary btn-block mt-sm" href="./pedir.html?farm=${encodeURIComponent(farmId)}">🥚 Ir al Catálogo</a>
+      ` : `
+        ${renderPagoMovilBox(inv)}
 
-        <label class="field mt-sm">
-          <span>Nota adicional (opcional)</span>
-          <input type="text" id="pay-notas" maxlength="240" value="${escapeHtml(paymentState.notas)}" placeholder="Ej: Transferencia Banco Caribe / Pago móvil" />
-        </label>
+        <form id="form-public-payment" novalidate class="mt-sm">
+          <div class="live-summary-bar mb-sm">
+            <div>
+              <span class="muted small">Monto a reportar ahora</span>
+              <strong id="pay-usd-summary">${formatMoney(montoInputVal, settingsLike)}</strong>
+            </div>
+            <div class="text-right">
+              <span class="muted small">${tasa > 0 ? `Tasa del día (${formatRate(tasa)})` : 'Moneda'}</span>
+              <strong id="pay-bs-summary">${tasa > 0 ? formatBs(montoInputVal, tasa) : 'Dólares (USD)'}</strong>
+            </div>
+          </div>
 
-        <div id="pay-form-error" class="stock-guard guard-warn mt-xs" style="display:none;"></div>
+          <label class="field">
+            <span>Valor a pagar (USD) — Único monto editable (máx. ${formatMoney(saldoActualUsd, settingsLike)})</span>
+            <input type="number" id="pay-monto" min="0.01" max="${saldoActualUsd.toFixed(2)}" step="0.01" inputmode="decimal" value="${montoInputVal || ''}" placeholder="${saldoActualUsd.toFixed(2)}" required />
+          </label>
 
-        <button type="submit" class="btn btn-primary btn-lg btn-block mt-sm" ${paymentState.submitting ? 'disabled' : ''}>
-          ${paymentState.submitting ? '⏳ Enviando aviso de pago...' : '✅ Notificar Pago a la Granja'}
-        </button>
-      </form>
+          <div id="pay-remaining-preview" class="sync-info-box mb-sm" style="font-size:0.84rem;">
+            ${montoInputVal > saldoActualUsd + 0.01
+              ? `<span class="text-red">⚠️ El valor supera el saldo restante de <strong>${formatMoney(saldoActualUsd, settingsLike)}</strong>.</span>`
+              : (isPartialInput
+                ? `<span>🟡 <strong>Abono parcial:</strong> Después de aprobar este pago, quedará un saldo de <strong>${formatMoney(restaraPreview, settingsLike)}</strong>${tasa > 0 ? ` (${formatBs(restaraPreview, tasa)} @ ${formatRate(tasa)})` : ''}.</span>`
+                : `<span class="text-green">✅ <strong>Pago total:</strong> Con este valor cubres todo el saldo pendiente.</span>`
+              )}
+          </div>
+
+          ${renderOptionalProofFields({
+            refValue: paymentState.referenciaPago,
+            proofDataUrl: paymentState.comprobantePago,
+            idPrefix: 'pay'
+          })}
+
+          <label class="field mt-sm">
+            <span>Nota adicional (opcional)</span>
+            <input type="text" id="pay-notas" maxlength="240" value="${escapeHtml(paymentState.notas)}" placeholder="Ej: Transferencia Banco Caribe / Pago móvil" />
+          </label>
+
+          <div id="pay-form-error" class="stock-guard guard-warn mt-xs" style="display:none;"></div>
+
+          <button type="submit" class="btn btn-primary btn-lg btn-block mt-sm" ${paymentState.submitting ? 'disabled' : ''}>
+            ${paymentState.submitting ? '⏳ Enviando aviso de pago...' : '✅ Notificar Pago a la Granja'}
+          </button>
+        </form>
+      `}
     </section>
   `;
+
+  if (isFullyPaid) return;
 
   bindCopyPagoMovil(main, inv);
   bindProofFileInput(main, 'pay', paymentState, renderPaymentPortal);
 
-  main.querySelector('#pay-nombre')?.addEventListener('input', (e) => { paymentState.nombre = e.target.value; });
-  main.querySelector('#pay-tel')?.addEventListener('input', (e) => { paymentState.telefono = e.target.value; });
   main.querySelector('#pay-notas')?.addEventListener('input', (e) => { paymentState.notas = e.target.value; });
   main.querySelector('#pay-monto')?.addEventListener('input', (e) => {
-    paymentState.montoUsd = Math.max(0, Number(e.target.value) || 0);
+    const val = Math.max(0, Number(e.target.value) || 0);
+    paymentState.montoUsd = val;
     const usdEl = main.querySelector('#pay-usd-summary');
     const bsEl = main.querySelector('#pay-bs-summary');
-    if (usdEl) usdEl.textContent = formatMoney(paymentState.montoUsd, settingsLike);
-    if (bsEl) bsEl.textContent = tasa > 0 ? formatBs(paymentState.montoUsd, tasa) : 'Dólares (USD)';
+    const remEl = main.querySelector('#pay-remaining-preview');
+    if (usdEl) usdEl.textContent = formatMoney(val, settingsLike);
+    if (bsEl) bsEl.textContent = tasa > 0 ? formatBs(val, tasa) : 'Dólares (USD)';
+    if (remEl) {
+      const rem = Math.round(Math.max(0, saldoActualUsd - val) * 100) / 100;
+      if (val <= 0) {
+        remEl.innerHTML = `<span class="text-red">⚠️ Ingresa un monto mayor a $0.00.</span>`;
+      } else if (val > saldoActualUsd + 0.01) {
+        remEl.innerHTML = `<span class="text-red">⚠️ El valor supera el saldo restante de <strong>${formatMoney(saldoActualUsd, settingsLike)}</strong>.</span>`;
+      } else if (rem > 0.009) {
+        remEl.innerHTML = `<span>🟡 <strong>Abono parcial:</strong> Después de aprobar este pago, quedará un saldo de <strong>${formatMoney(rem, settingsLike)}</strong>${tasa > 0 ? ` (${formatBs(rem, tasa)} @ ${formatRate(tasa)})` : ''}.</span>`;
+      } else {
+        remEl.innerHTML = `<span class="text-green">✅ <strong>Pago total:</strong> Con este valor cubres todo el saldo pendiente.</span>`;
+      }
+    }
   });
 
   main.querySelector('#form-public-payment')?.addEventListener('submit', async (e) => {
@@ -754,9 +861,13 @@ function renderPaymentPortal() {
     };
     if (errBox) errBox.style.display = 'none';
 
-    const clienteNombre = paymentState.nombre.trim();
-    if (clienteNombre.length < 2) {
-      showErr('Ingresa tu nombre o el nombre de tu negocio', '#pay-nombre');
+    const monto = Math.round((Number(paymentState.montoUsd) || 0) * 100) / 100;
+    if (monto <= 0) {
+      showErr('Ingresa un monto a pagar mayor a $0.00', '#pay-monto');
+      return;
+    }
+    if (monto > saldoActualUsd + 0.01) {
+      showErr(`El monto no puede superar el saldo pendiente de ${formatMoney(saldoActualUsd, settingsLike)}`, '#pay-monto');
       return;
     }
     if (!paymentState.referenciaPago.trim() && !paymentState.comprobantePago && !paymentState.notas.trim()) {
@@ -772,13 +883,8 @@ function renderPaymentPortal() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          fecha: getTodayLocalISO(),
-          saleId: inv.saleId || saleIdParam,
-          clienteId: inv.clienteId || clienteIdParam,
-          clienteNombre,
-          clienteTelefono: paymentState.telefono.trim(),
-          montoUsd: Number(paymentState.montoUsd) || Number(inv.montoUsd) || 0,
-          tasaBCV: tasa,
+          token: payTokenParam,
+          montoUsd: Math.min(saldoActualUsd, monto),
           referenciaPago: paymentState.referenciaPago.trim(),
           comprobantePago: paymentState.comprobantePago || '',
           notas: paymentState.notas.trim()
@@ -804,19 +910,23 @@ async function loadInvoice() {
   paymentState.loading = true;
   paymentState.error = null;
   renderPaymentPortal();
+
+  if (!payTokenParam || payTokenParam.length < 16) {
+    paymentState.loading = false;
+    paymentState.error = 'Por seguridad, este enlace antiguo con datos visibles ya no es válido. Solicita un nuevo enlace seguro de pago a la granja.';
+    renderPaymentPortal();
+    return;
+  }
+
   try {
-    const q = new URLSearchParams({ farm: farmId, mode: 'invoice' });
-    if (saleIdParam) q.set('sale', saleIdParam);
-    if (clienteIdParam) q.set('cliente', clienteIdParam);
+    const q = new URLSearchParams({ farm: farmId, mode: 'invoice', p: payTokenParam });
     const res = await fetch(`/api/sync?${q.toString()}`, { cache: 'no-store' });
     const json = await res.json().catch(() => null);
     if (!res.ok || !json?.ok || !json?.invoice) {
-      throw new Error(json?.error || 'El enlace de pago requiere que la app esté publicada con sincronización activa.');
+      throw new Error(json?.error || 'El enlace de pago no es válido o ha vencido.');
     }
     paymentState.invoice = json.invoice;
-    if (!paymentState.nombre && json.invoice.clienteNombre) paymentState.nombre = json.invoice.clienteNombre;
-    if (!paymentState.telefono && json.invoice.clienteTelefono) paymentState.telefono = json.invoice.clienteTelefono;
-    if (!paymentState.montoUsd && json.invoice.montoUsd > 0) paymentState.montoUsd = json.invoice.montoUsd;
+    paymentState.montoUsd = Math.round((Number(json.invoice.montoUsd) || 0) * 100) / 100;
   } catch (err) {
     paymentState.error = err.message || 'No se pudo conectar';
   } finally {

@@ -1,3 +1,4 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { get, put } from '@vercel/blob';
 
 const COLLECTIONS = ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'losses', 'orders', 'paymentReports', 'rateHistory', 'auditLogs'];
@@ -5,6 +6,81 @@ const EGG_TYPES = ['Extra', 'A', 'B', 'C'];
 const MAX_AUDIT_LOGS = 200;
 const MAX_PROOF_DATA_URL_LEN = 450000;
 const TOMBSTONE_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
+
+function generatePayToken(byteLen = 18) {
+  return randomBytes(byteLen).toString('base64url');
+}
+
+function safeTokenEqual(a, b) {
+  const sA = String(a || '');
+  const sB = String(b || '');
+  if (sA.length < 16 || sA.length !== sB.length) return false;
+  return timingSafeEqual(Buffer.from(sA), Buffer.from(sB));
+}
+
+function maskPhone(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length <= 4) return '****';
+  const prefix = digits.length >= 10 ? digits.slice(0, 4) : digits.slice(0, 2);
+  const suffix = digits.slice(-4);
+  return `${prefix}-***-${suffix}`;
+}
+
+function getSalePaymentSummary(sale) {
+  const totalUsd = Math.round((Number(sale?.totalVenta) || 0) * 100) / 100;
+  const abonos = Array.isArray(sale?.abonos) ? sale.abonos.filter((a) => a && (Number(a.montoUsd) || 0) > 0) : [];
+  if (abonos.length > 0) {
+    const pagadoRaw = abonos.reduce((sum, a) => sum + (Number(a.montoUsd) || 0), 0);
+    const pagadoUsd = Math.round(Math.min(totalUsd, Math.max(0, pagadoRaw)) * 100) / 100;
+    const saldoUsd = Math.round(Math.max(0, totalUsd - pagadoUsd) * 100) / 100;
+    const isPaid = saldoUsd <= 0.009;
+    const estado = isPaid ? 'Pagado' : (pagadoUsd > 0.009 ? 'Parcial' : 'Pendiente');
+    const totalBsPagado = Math.round(
+      abonos.reduce((sum, a) => {
+        const usd = Number(a.montoUsd) || 0;
+        const rate = Number(a.tasaBCV) || 0;
+        const bs = Number(a.montoBs) > 0 ? Number(a.montoBs) : (rate > 0 ? usd * rate : 0);
+        return sum + bs;
+      }, 0) * 100
+    ) / 100;
+    return {
+      totalUsd,
+      pagadoUsd,
+      saldoUsd,
+      isPaid,
+      isPartial: estado === 'Parcial',
+      estado,
+      abonos,
+      totalBsPagado
+    };
+  }
+  const isPaid = sale?.estado === 'Pagado';
+  const pagadoUsd = isPaid ? totalUsd : 0;
+  const saldoUsd = isPaid ? 0 : totalUsd;
+  return {
+    totalUsd,
+    pagadoUsd,
+    saldoUsd,
+    isPaid,
+    isPartial: false,
+    estado: isPaid ? 'Pagado' : 'Pendiente',
+    abonos: [],
+    totalBsPagado: isPaid ? Math.round((Number(sale?.totalBsCobrado) || 0) * 100) / 100 : 0
+  };
+}
+
+function sanitizeAbonosPublic(abonos = []) {
+  return (Array.isArray(abonos) ? abonos : [])
+    .filter((a) => a && (Number(a.montoUsd) || 0) > 0)
+    .map((a) => ({
+      fecha: String(a.fecha || '').slice(0, 10),
+      montoUsd: Math.round((Number(a.montoUsd) || 0) * 100) / 100,
+      tasaBCV: Math.round((Number(a.tasaBCV) || 0) * 100) / 100,
+      montoBs: Math.round((Number(a.montoBs) || ((Number(a.montoUsd) || 0) * (Number(a.tasaBCV) || 0))) * 100) / 100,
+      referenciaPago: sanitizeReferencia(a.referenciaPago)
+    }));
+}
 
 function sanitizeProofDataUrl(raw) {
   const val = String(raw || '').trim();
@@ -248,95 +324,148 @@ function buildPublicCatalog(remoteData) {
   };
 }
 
-function buildPublicInvoice(remoteData, saleId = '', clienteId = '') {
+function resolveInvoiceTargetByToken(state, token) {
+  const cleanToken = String(token || '').trim();
+  if (cleanToken.length < 16) return null;
+  const sales = Array.isArray(state?.sales) ? state.sales : [];
+  const clients = Array.isArray(state?.clients) ? state.clients : [];
+
+  const matchedSale = sales.find((s) => s?.payToken && safeTokenEqual(s.payToken, cleanToken));
+  if (matchedSale) {
+    const matchedClient = clients.find((c) => c.id === matchedSale.clienteId) || null;
+    return { scope: 'sale', sale: matchedSale, client: matchedClient };
+  }
+  const matchedClient = clients.find((c) => c?.payToken && safeTokenEqual(c.payToken, cleanToken));
+  if (matchedClient) {
+    return { scope: 'client', sale: null, client: matchedClient };
+  }
+  return null;
+}
+
+function buildPublicInvoice(remoteData, token = '') {
   const state = remoteData?.state || {};
   const settings = state.settings || {};
   const sales = Array.isArray(state.sales) ? state.sales : [];
-  const clients = Array.isArray(state.clients) ? state.clients : [];
+  const paymentReports = Array.isArray(state.paymentReports) ? state.paymentReports : [];
   const tasaBCV = Number(settings.tasaBCV) || 0;
   const catalog = buildPublicCatalog(remoteData);
 
-  if (saleId) {
-    const sale = sales.find((s) => s.id === saleId);
-    if (!sale) return null;
-    const client = clients.find((c) => c.id === sale.clienteId);
-    const montoUsd = Math.round((Number(sale.totalVenta) || 0) * 100) / 100;
+  const target = resolveInvoiceTargetByToken(state, token);
+  if (!target) return null;
+
+  if (target.scope === 'sale') {
+    const sale = target.sale;
+    const client = target.client;
+    const pay = getSalePaymentSummary(sale);
+    const pendingReps = paymentReports.filter((r) => r.estado === 'Pendiente' && r.saleId === sale.id);
+    const pendingReportsUsd = Math.round(
+      pendingReps.reduce((sum, r) => sum + (Number(r.montoUsd) || 0), 0) * 100
+    ) / 100;
+    const abonosPublic = sanitizeAbonosPublic(pay.abonos);
+
     return {
       scope: 'sale',
       nombreGranja: catalog.nombreGranja,
       moneda: catalog.moneda,
       tasaBCV,
       pagoMovil: catalog.pagoMovil,
-      saleId: sale.id,
-      clienteId: sale.clienteId || '',
       clienteNombre: sale.clienteNombre || client?.nombre || 'Cliente',
-      clienteTelefono: client?.telefono || '',
-      estado: sale.estado || 'Pendiente',
+      clienteTelefonoMask: maskPhone(client?.telefono || ''),
+      estado: pay.estado,
       fecha: sale.fecha || '',
-      tasaVenta: Number(sale.tasaBCV) || 0,
-      montoUsd,
-      montoBs: tasaBCV > 0 ? Math.round(montoUsd * tasaBCV * 100) / 100 : 0,
+      tasaVenta: Number(sale.tasaVenta) || Number(sale.tasaBCV) || 0,
+      totalVentaUsd: pay.totalUsd,
+      totalVentaBs: tasaBCV > 0 ? Math.round(pay.totalUsd * tasaBCV * 100) / 100 : 0,
+      montoPagadoUsd: pay.pagadoUsd,
+      montoPagadoBs: pay.totalBsPagado > 0
+        ? pay.totalBsPagado
+        : (tasaBCV > 0 ? Math.round(pay.pagadoUsd * tasaBCV * 100) / 100 : 0),
+      montoUsd: pay.saldoUsd,
+      montoBs: tasaBCV > 0 ? Math.round(pay.saldoUsd * tasaBCV * 100) / 100 : 0,
+      abonos: abonosPublic,
+      pendingReportsCount: pendingReps.length,
+      pendingReportsUsd,
       items: [
         {
-          id: sale.id,
           fecha: sale.fecha || '',
           resumen: `${sale.cantidad} ${sale.unidad}(s) Tipo ${sale.tipoHuevo}`,
-          montoUsd,
-          estado: sale.estado || 'Pendiente'
+          montoUsd: pay.totalUsd,
+          pagadoUsd: pay.pagadoUsd,
+          saldoUsd: pay.saldoUsd,
+          estado: pay.estado
         }
       ]
     };
   }
 
-  if (clienteId) {
-    const client = clients.find((c) => c.id === clienteId);
-    const normClientName = client ? normalizeClientName(client.nombre) : '';
-    const pendingSales = sales.filter((s) => {
-      if (s.estado === 'Pagado') return false;
-      if (s.clienteId && s.clienteId === clienteId) return true;
-      if (normClientName && normalizeClientName(s.clienteNombre) === normClientName) return true;
-      return false;
-    });
-    const montoUsd = Math.round(
-      pendingSales.reduce((sum, s) => sum + (Number(s.totalVenta) || 0), 0) * 100
-    ) / 100;
+  const client = target.client;
+  const normClientName = client ? normalizeClientName(client.nombre) : '';
+  const pendingSales = sales.filter((s) => {
+    const pay = getSalePaymentSummary(s);
+    if (pay.isPaid) return false;
+    if (s.clienteId && s.clienteId === client.id) return true;
+    if (normClientName && normalizeClientName(s.clienteNombre) === normClientName) return true;
+    return false;
+  });
+
+  let totalVentaUsd = 0;
+  let montoPagadoUsd = 0;
+  let montoPagadoBs = 0;
+  let montoUsd = 0;
+  const allAbonos = [];
+
+  const items = pendingSales.map((s) => {
+    const pay = getSalePaymentSummary(s);
+    totalVentaUsd += pay.totalUsd;
+    montoPagadoUsd += pay.pagadoUsd;
+    montoPagadoBs += pay.totalBsPagado;
+    montoUsd += pay.saldoUsd;
+    for (const a of sanitizeAbonosPublic(pay.abonos)) {
+      allAbonos.push(a);
+    }
     return {
-      scope: 'client',
-      nombreGranja: catalog.nombreGranja,
-      moneda: catalog.moneda,
-      tasaBCV,
-      pagoMovil: catalog.pagoMovil,
-      saleId: '',
-      clienteId: client?.id || clienteId,
-      clienteNombre: client?.nombre || pendingSales[0]?.clienteNombre || 'Cliente',
-      clienteTelefono: client?.telefono || '',
-      estado: montoUsd > 0 ? 'Pendiente' : 'Pagado',
-      montoUsd,
-      montoBs: tasaBCV > 0 ? Math.round(montoUsd * tasaBCV * 100) / 100 : 0,
-      items: pendingSales.map((s) => ({
-        id: s.id,
-        fecha: s.fecha || '',
-        resumen: `${s.cantidad} ${s.unidad}(s) Tipo ${s.tipoHuevo}`,
-        montoUsd: Math.round((Number(s.totalVenta) || 0) * 100) / 100,
-        estado: s.estado || 'Pendiente'
-      }))
+      fecha: s.fecha || '',
+      resumen: `${s.cantidad} ${s.unidad}(s) Tipo ${s.tipoHuevo}`,
+      montoUsd: pay.totalUsd,
+      pagadoUsd: pay.pagadoUsd,
+      saldoUsd: pay.saldoUsd,
+      estado: pay.estado
     };
-  }
+  });
+
+  totalVentaUsd = Math.round(totalVentaUsd * 100) / 100;
+  montoPagadoUsd = Math.round(montoPagadoUsd * 100) / 100;
+  montoPagadoBs = Math.round(montoPagadoBs * 100) / 100;
+  montoUsd = Math.round(montoUsd * 100) / 100;
+
+  const pendingReps = paymentReports.filter((r) => r.estado === 'Pendiente' && r.clienteId === client.id);
+  const pendingReportsUsd = Math.round(
+    pendingReps.reduce((sum, r) => sum + (Number(r.montoUsd) || 0), 0) * 100
+  ) / 100;
+
+  const estado = montoUsd <= 0.009 ? 'Pagado' : (montoPagadoUsd > 0.009 ? 'Parcial' : 'Pendiente');
 
   return {
-    scope: 'general',
+    scope: 'client',
     nombreGranja: catalog.nombreGranja,
     moneda: catalog.moneda,
     tasaBCV,
     pagoMovil: catalog.pagoMovil,
-    saleId: '',
-    clienteId: '',
-    clienteNombre: '',
-    clienteTelefono: '',
-    estado: 'Pendiente',
-    montoUsd: 0,
-    montoBs: 0,
-    items: []
+    clienteNombre: client?.nombre || pendingSales[0]?.clienteNombre || 'Cliente',
+    clienteTelefonoMask: maskPhone(client?.telefono || ''),
+    estado,
+    totalVentaUsd,
+    totalVentaBs: tasaBCV > 0 ? Math.round(totalVentaUsd * tasaBCV * 100) / 100 : 0,
+    montoPagadoUsd,
+    montoPagadoBs: montoPagadoBs > 0
+      ? montoPagadoBs
+      : (tasaBCV > 0 ? Math.round(montoPagadoUsd * tasaBCV * 100) / 100 : 0),
+    montoUsd,
+    montoBs: tasaBCV > 0 ? Math.round(montoUsd * tasaBCV * 100) / 100 : 0,
+    abonos: allAbonos.sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || ''))),
+    pendingReportsCount: pendingReps.length,
+    pendingReportsUsd,
+    items
   };
 }
 
@@ -379,11 +508,19 @@ export async function GET(request) {
       if (!remote.exists) {
         return jsonResponse({ ok: false, error: 'farm_not_found' }, 404);
       }
-      const saleId = String(url.searchParams.get('sale') || '').trim();
-      const clienteId = String(url.searchParams.get('cliente') || '').trim();
-      const invoice = buildPublicInvoice(remote.data, saleId, clienteId);
+      const token = String(url.searchParams.get('p') || '').trim();
+      if (!token || token.length < 16) {
+        return jsonResponse(
+          { ok: false, error: 'Enlace de pago inválido o antiguo. Solicita un nuevo enlace seguro a la granja.' },
+          401
+        );
+      }
+      const invoice = buildPublicInvoice(remote.data, token);
       if (!invoice) {
-        return jsonResponse({ ok: false, error: 'invoice_not_found' }, 404);
+        return jsonResponse(
+          { ok: false, error: 'Enlace de pago no encontrado o vencido. Solicita uno nuevo a la granja.' },
+          404
+        );
       }
       return jsonResponse({
         ok: true,
@@ -526,6 +663,7 @@ export async function POST(request) {
           nombre: clienteNombre,
           telefono: clienteTelefono,
           notas: notas || 'Registrado desde Portal Pedidos',
+          payToken: generatePayToken(),
           createdAt: nowISO,
           updatedAt: nowISO
         };
@@ -574,44 +712,97 @@ export async function POST(request) {
         return jsonResponse({ ok: false, error: 'farm_not_found' }, 404);
       }
 
-      const saleId = String(payload?.saleId || '').trim().slice(0, 80);
-      const clienteId = String(payload?.clienteId || '').trim().slice(0, 80);
-      const clienteNombre = String(payload?.clienteNombre || '').trim().slice(0, 80);
-      const clienteTelefono = String(payload?.clienteTelefono || '').trim().slice(0, 30);
-      const referenciaPago = sanitizeReferencia(payload?.referenciaPago);
-      const comprobantePago = sanitizeProofDataUrl(payload?.comprobantePago);
-      const notas = String(payload?.notas || '').trim().slice(0, 240);
-      const tasaBCV = Number(remote.data?.state?.settings?.tasaBCV) || Number(payload?.tasaBCV) || 0;
-      const montoUsdInput = Math.round((Number(payload?.montoUsd) || 0) * 100) / 100;
-
-      if (clienteNombre.length < 2) {
-        return jsonResponse({ ok: false, error: 'missing_client_name' }, 400);
-      }
-      if (!referenciaPago && !comprobantePago && !notas) {
-        return jsonResponse({ ok: false, error: 'missing_payment_detail' }, 400);
+      const token = String(payload?.token || url.searchParams.get('p') || '').trim();
+      if (!token || token.length < 16) {
+        return jsonResponse(
+          { ok: false, error: 'Enlace de pago inválido o vencido. Solicita un nuevo enlace seguro a la granja.' },
+          401
+        );
       }
 
       const nextDoc = JSON.parse(JSON.stringify(remote.data));
+      const target = resolveInvoiceTargetByToken(nextDoc.state, token);
+      if (!target) {
+        return jsonResponse(
+          { ok: false, error: 'Enlace de pago no encontrado o vencido. Solicita uno nuevo a la granja.' },
+          404
+        );
+      }
+
+      const matchedSale = target.sale;
+      const matchedClient = target.client;
       const salesList = Array.isArray(nextDoc.state.sales) ? nextDoc.state.sales : [];
-      const matchedSale = saleId ? salesList.find((s) => s.id === saleId) : null;
-      const montoUsd = montoUsdInput > 0
-        ? montoUsdInput
-        : (matchedSale ? Math.round((Number(matchedSale.totalVenta) || 0) * 100) / 100 : 0);
-      const montoBs = tasaBCV > 0 ? Math.round(montoUsd * tasaBCV * 100) / 100 : 0;
+
+      let saldoPendiente = 0;
+      let saleResumen = '';
+      if (matchedSale) {
+        const pay = getSalePaymentSummary(matchedSale);
+        saldoPendiente = pay.saldoUsd;
+        saleResumen = `${matchedSale.cantidad} ${matchedSale.unidad}(s) Tipo ${matchedSale.tipoHuevo} (${matchedSale.fecha || ''})`;
+      } else if (matchedClient) {
+        const normClientName = normalizeClientName(matchedClient.nombre);
+        const pendingSales = salesList.filter((s) => {
+          const pay = getSalePaymentSummary(s);
+          if (pay.isPaid) return false;
+          if (s.clienteId && s.clienteId === matchedClient.id) return true;
+          if (normClientName && normalizeClientName(s.clienteNombre) === normClientName) return true;
+          return false;
+        });
+        saldoPendiente = Math.round(
+          pendingSales.reduce((sum, s) => sum + getSalePaymentSummary(s).saldoUsd, 0) * 100
+        ) / 100;
+        saleResumen = pendingSales.length > 0 ? `${pendingSales.length} venta(s) pendiente(s)` : 'Saldo de cuenta';
+      }
+
+      if (saldoPendiente <= 0.009) {
+        return jsonResponse(
+          { ok: false, error: 'Este pedido o cuenta ya fue pagado en su totalidad.' },
+          409
+        );
+      }
+
+      const referenciaPago = sanitizeReferencia(payload?.referenciaPago);
+      const comprobantePago = sanitizeProofDataUrl(payload?.comprobantePago);
+      const notas = String(payload?.notas || '').trim().slice(0, 240);
+      const tasaBCV = Math.round((Number(nextDoc.state?.settings?.tasaBCV) || 0) * 100) / 100;
+      const montoUsdInput = Math.round((Number(payload?.montoUsd) || 0) * 100) / 100;
+
+      if (!referenciaPago && !comprobantePago && !notas) {
+        return jsonResponse({ ok: false, error: 'Ingresa el número de referencia, adjunta la foto o escribe una nota del pago.' }, 400);
+      }
+
+      const montoUsd = montoUsdInput > 0 ? montoUsdInput : saldoPendiente;
+      if (montoUsd <= 0) {
+        return jsonResponse({ ok: false, error: 'El monto a pagar debe ser mayor a $0.00.' }, 400);
+      }
+      if (montoUsd > saldoPendiente + 0.01) {
+        return jsonResponse(
+          { ok: false, error: `El monto ($${montoUsd.toFixed(2)}) no puede superar el saldo pendiente de $${saldoPendiente.toFixed(2)}.` },
+          400
+        );
+      }
+      const clampedMontoUsd = Math.round(Math.min(saldoPendiente, montoUsd) * 100) / 100;
+      const saldoDespuesEstimadoUsd = Math.round(Math.max(0, saldoPendiente - clampedMontoUsd) * 100) / 100;
+      const esParcial = saldoDespuesEstimadoUsd > 0.009;
+      const montoBs = tasaBCV > 0 ? Math.round(clampedMontoUsd * tasaBCV * 100) / 100 : 0;
       const nowISO = new Date().toISOString();
-      const fecha = String(payload?.fecha || '').slice(0, 10) || nowISO.slice(0, 10);
+      const fecha = nowISO.slice(0, 10);
+
+      const resolvedNombre = matchedSale?.clienteNombre || matchedClient?.nombre || 'Cliente';
+      const resolvedTelefono = matchedClient?.telefono || '';
 
       const newReport = {
         id: `pay_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         fecha,
-        saleId: matchedSale?.id || saleId || '',
-        saleResumen: matchedSale
-          ? `${matchedSale.cantidad} ${matchedSale.unidad}(s) Tipo ${matchedSale.tipoHuevo} (${matchedSale.fecha || ''})`
-          : String(payload?.saleResumen || '').trim().slice(0, 120),
-        clienteId: matchedSale?.clienteId || clienteId || '',
-        clienteNombre: matchedSale?.clienteNombre || clienteNombre,
-        clienteTelefono,
-        montoUsd,
+        saleId: matchedSale?.id || '',
+        saleResumen,
+        clienteId: matchedSale?.clienteId || matchedClient?.id || '',
+        clienteNombre: resolvedNombre,
+        clienteTelefono: resolvedTelefono,
+        montoUsd: clampedMontoUsd,
+        saldoAntesUsd: saldoPendiente,
+        saldoDespuesEstimadoUsd,
+        esParcial,
         tasaBCV,
         montoBs,
         referenciaPago,
@@ -628,7 +819,8 @@ export async function POST(request) {
       if (!Array.isArray(nextDoc.state.auditLogs)) nextDoc.state.auditLogs = [];
       const refText = referenciaPago ? `Ref: ${referenciaPago}` : '';
       const photoText = comprobantePago ? 'Con comprobante' : '';
-      const extra = [refText, photoText].filter(Boolean).join(' · ');
+      const partialText = esParcial ? `Abono parcial (restaría $${saldoDespuesEstimadoUsd.toFixed(2)})` : 'Pago total';
+      const extra = [partialText, refText, photoText].filter(Boolean).join(' · ');
       nextDoc.state.auditLogs.unshift({
         id: `aud_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         timestamp: nowISO,
@@ -636,7 +828,7 @@ export async function POST(request) {
         actor: 'Portal Pagos',
         action: 'crear',
         entity: 'Pago Cliente',
-        summary: `Pago reportado por ${newReport.clienteNombre}: $${montoUsd.toFixed(2)}${tasaBCV > 0 ? ` (Bs. ${montoBs.toFixed(2)} @ ${tasaBCV.toFixed(2)})` : ''}${extra ? ` · ${extra}` : ''}`
+        summary: `Pago reportado por ${resolvedNombre}: $${clampedMontoUsd.toFixed(2)}${tasaBCV > 0 ? ` (Bs. ${montoBs.toFixed(2)} @ ${tasaBCV.toFixed(2)})` : ''}${extra ? ` · ${extra}` : ''}`
       });
       nextDoc.state.auditLogs = nextDoc.state.auditLogs.slice(0, MAX_AUDIT_LOGS);
       nextDoc.version = Date.now();
@@ -651,7 +843,21 @@ export async function POST(request) {
       return jsonResponse({
         ok: true,
         etag: blob.etag || null,
-        paymentReport: newReport
+        paymentReport: {
+          code: newReport.id.slice(-5).toUpperCase(),
+          fecha: newReport.fecha,
+          clienteNombre: newReport.clienteNombre,
+          clienteTelefonoMask: maskPhone(resolvedTelefono),
+          montoUsd: newReport.montoUsd,
+          saldoAntesUsd: newReport.saldoAntesUsd,
+          saldoDespuesEstimadoUsd: newReport.saldoDespuesEstimadoUsd,
+          esParcial: newReport.esParcial,
+          tasaBCV: newReport.tasaBCV,
+          montoBs: newReport.montoBs,
+          referenciaPago: newReport.referenciaPago,
+          comprobantePago: newReport.comprobantePago,
+          notas: newReport.notas
+        }
       });
     }
 
