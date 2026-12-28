@@ -170,9 +170,9 @@ function buildSaleWhatsAppMessage(sale, settings, client = null, payToken = '') 
     `• Total pedido: ${formatMoney(pay.totalUsd, settings)}`,
     ...(pay.isPartial ? [
       `• Abonado: *−${formatMoney(pay.pagadoUsd, settings)}*`,
-      `• *Resta por pagar: ${formatMoney(pay.saldoUsd, settings)}*${tasaHoy > 0 ? ` (Ref. hoy: ${formatBs(pay.saldoUsd, tasaHoy)} @ ${formatRate(tasaHoy)})` : ''}`
+      `• *Resta por pagar: ${formatMoney(pay.saldoUsd, settings)}*${tasaHoy > 0 ? ` (${formatBs(pay.saldoUsd, tasaHoy)})` : ''}`
     ] : [
-      `• ${pay.isPaid ? 'Total' : 'Por pagar'}: *${formatMoney(pay.totalUsd, settings)}*${tasaHoy > 0 && !pay.isPaid ? ` (Ref. hoy: ${formatBs(pay.totalUsd, tasaHoy)} @ ${formatRate(tasaHoy)})` : ''}`
+      `• ${pay.isPaid ? 'Total' : 'Por pagar'}: *${formatMoney(pay.totalUsd, settings)}*${tasaHoy > 0 && !pay.isPaid ? ` (${formatBs(pay.totalUsd, tasaHoy)})` : ''}`
     ]),
     `• ${statusLine}`,
     ...pmLines,
@@ -196,7 +196,7 @@ function buildDebtorWhatsAppMessage(debtor, settings, payToken = '') {
     `🥚 *${settings?.nombreGranja || 'Granja Avícola La Costa'}*`,
     `Hola ${debtor.nombre}, te enviamos tu estado de cuenta:`,
     ...pendingLines,
-    `*Saldo total restante: ${formatMoney(debtor.saldoPendiente, settings)}*${tasaHoy > 0 ? ` (Ref. hoy: ${formatBs(debtor.saldoPendiente, tasaHoy)} @ ${formatRate(tasaHoy)})` : ''}`,
+    `*Saldo total restante: ${formatMoney(debtor.saldoPendiente, settings)}*${tasaHoy > 0 ? ` (${formatBs(debtor.saldoPendiente, tasaHoy)})` : ''}`,
     ...formatPagoMovilLines(settings),
     ...(secureToken ? [
       ``,

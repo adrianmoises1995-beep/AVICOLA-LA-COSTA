@@ -2,7 +2,6 @@ import {
   escapeHtml,
   formatMoney,
   formatBs,
-  formatRate,
   formatNumber,
   compressImageFileToDataUrl,
   showToast
@@ -226,7 +225,7 @@ function renderCatalog() {
   const settingsLike = { moneda: cat.moneda || '$' };
   if (nameEl) nameEl.textContent = cat.nombreGranja || 'Granja Avícola La Costa';
   if (subEl) {
-    subEl.textContent = `Disponibilidad en vivo · Precios en USD${tasa > 0 ? ` · Tasa hoy: ${formatRate(tasa)}` : ''}`;
+    subEl.textContent = `Disponibilidad en vivo · Precios en USD y Bs.`;
   }
 
   if (orderState.submittedOrder) {
@@ -249,7 +248,7 @@ function renderCatalog() {
       `Cliente: ${ord.clienteNombre}`,
       ord.clienteTelefono ? `Tel: ${ord.clienteTelefono}` : '',
       summaryLines,
-      `Total: *${formatMoney(ord.totalVenta, settingsLike)}*${ord.tasaBCV > 0 ? ` (${formatBs(ord.totalVenta, ord.tasaBCV)} @ ${formatRate(ord.tasaBCV)})` : ''}`,
+      `Total: *${formatMoney(ord.totalVenta, settingsLike)}*${ord.tasaBCV > 0 ? ` (${formatBs(ord.totalVenta, ord.tasaBCV)})` : ''}`,
       ord.referenciaPago ? `Referencia de pago: ${ord.referenciaPago}` : '',
       ord.comprobantePago ? `Comprobante: Adjunto en la app ✅` : '',
       ord.notas ? `Nota: ${ord.notas}` : '',
@@ -285,7 +284,7 @@ function renderCatalog() {
             <strong>${formatMoney(ord.totalVenta, settingsLike)}</strong>
           </div>
           <div class="text-right">
-            <span class="muted small">${ord.tasaBCV > 0 ? `Tasa ${formatRate(ord.tasaBCV)}` : 'Moneda'}</span>
+            <span class="muted small">${ord.tasaBCV > 0 ? 'Equivalente en Bs.' : 'Moneda'}</span>
             <strong>${ord.tasaBCV > 0 ? formatBs(ord.totalVenta, ord.tasaBCV) : 'Dólares (USD)'}</strong>
           </div>
         </div>
@@ -408,7 +407,7 @@ function renderCatalog() {
             <strong id="pub-total-usd">${formatMoney(totals.totalUsd, settingsLike)}</strong>
           </div>
           <div class="text-right">
-            <span class="muted small">${tasa > 0 ? `Ref. BCV (${formatRate(tasa)})` : 'Moneda'}</span>
+            <span class="muted small">${tasa > 0 ? 'Equivalente en Bs.' : 'Moneda'}</span>
             <strong id="pub-total-bs">${tasa > 0 ? formatBs(totals.totalUsd, tasa) : 'Dólares (USD)'}</strong>
           </div>
         </div>
@@ -624,7 +623,7 @@ function renderPaymentPortal() {
 
   if (nameEl) nameEl.textContent = inv.nombreGranja || 'Granja Avícola La Costa';
   if (subEl) {
-    subEl.textContent = `Reportar pago · Tasa hoy: ${tasa > 0 ? formatRate(tasa) : 'USD'}`;
+    subEl.textContent = `Reportar pago · USD y Bs.`;
   }
 
   if (paymentState.submittedReport) {
@@ -633,7 +632,7 @@ function renderPaymentPortal() {
     const waText = [
       `💳 *Pago Reportado #${repCode} — ${inv.nombreGranja || 'Granja Avícola La Costa'}*`,
       `Cliente: ${rep.clienteNombre}`,
-      `Monto: *${formatMoney(rep.montoUsd, settingsLike)}*${rep.tasaBCV > 0 ? ` (${formatBs(rep.montoUsd, rep.tasaBCV)} @ ${formatRate(rep.tasaBCV)})` : ''}`,
+      `Monto: *${formatMoney(rep.montoUsd, settingsLike)}*${rep.tasaBCV > 0 ? ` (${formatBs(rep.montoUsd, rep.tasaBCV)})` : ''}`,
       rep.esParcial ? `Tipo: Abono parcial (Restaría aprox.: ${formatMoney(rep.saldoDespuesEstimadoUsd, settingsLike)})` : `Tipo: Pago total`,
       rep.referenciaPago ? `Referencia: ${rep.referenciaPago}` : '',
       rep.comprobantePago ? `Comprobante: Adjunto en la app ✅` : '',
@@ -658,14 +657,14 @@ function renderPaymentPortal() {
             <strong>${formatMoney(rep.montoUsd, settingsLike)}</strong>
           </div>
           <div class="text-right">
-            <span class="muted small">${rep.tasaBCV > 0 ? `Tasa del día (${formatRate(rep.tasaBCV)})` : 'Estado'}</span>
+            <span class="muted small">${rep.tasaBCV > 0 ? 'Equivalente en Bs.' : 'Estado'}</span>
             <strong>${rep.tasaBCV > 0 ? formatBs(rep.montoUsd, rep.tasaBCV) : 'Por confirmar'}</strong>
           </div>
         </div>
         ${rep.esParcial ? `
           <div class="sync-info-box mt-sm">
             <div><strong>Saldo antes del abono:</strong> ${formatMoney(rep.saldoAntesUsd, settingsLike)}</div>
-            <div><strong>Restará al aprobar:</strong> <strong class="text-amber">${formatMoney(rep.saldoDespuesEstimadoUsd, settingsLike)}</strong>${tasa > 0 ? ` (${formatBs(rep.saldoDespuesEstimadoUsd, tasa)} @ ${formatRate(tasa)})` : ''}</div>
+            <div><strong>Restará al aprobar:</strong> <strong class="text-amber">${formatMoney(rep.saldoDespuesEstimadoUsd, settingsLike)}</strong>${tasa > 0 ? ` (${formatBs(rep.saldoDespuesEstimadoUsd, tasa)})` : ''}</div>
           </div>
         ` : ''}
         ${(rep.referenciaPago || rep.comprobantePago) ? `
@@ -754,7 +753,7 @@ function renderPaymentPortal() {
           <span><strong>${isFullyPaid ? 'Saldo pendiente' : 'Resta por pagar'}</strong></span>
           <div class="text-right">
             <strong class="${isFullyPaid ? 'text-green' : 'text-red'}">${formatMoney(saldoActualUsd, settingsLike)}</strong>
-            ${tasa > 0 ? `<div class="small muted"><strong>${formatBs(saldoActualUsd, tasa)}</strong> · Tasa del día (${formatRate(tasa)})</div>` : ''}
+            ${tasa > 0 ? `<div class="small muted"><strong>${formatBs(saldoActualUsd, tasa)}</strong></div>` : ''}
           </div>
         </div>
       </div>
@@ -765,7 +764,7 @@ function renderPaymentPortal() {
           ${abonos.map((a) => `
             <div class="small" style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
               <span>${escapeHtml(a.fecha || '')}${a.referenciaPago ? ` · Ref: <strong>${escapeHtml(a.referenciaPago)}</strong>` : ''}</span>
-              <span><strong>${formatMoney(a.montoUsd, settingsLike)}</strong>${a.tasaBCV > 0 ? ` · Bs. ${Number(a.montoBs || (a.montoUsd * a.tasaBCV)).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} @ ${formatRate(a.tasaBCV)}` : ''}</span>
+              <span><strong>${formatMoney(a.montoUsd, settingsLike)}</strong>${Number(a.montoBs || (a.montoUsd * a.tasaBCV)) > 0 ? ` · Bs. ${Number(a.montoBs || (a.montoUsd * a.tasaBCV)).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ''}</span>
             </div>
           `).join('')}
         </div>
@@ -793,7 +792,7 @@ function renderPaymentPortal() {
               <strong id="pay-usd-summary">${formatMoney(montoInputVal, settingsLike)}</strong>
             </div>
             <div class="text-right">
-              <span class="muted small">${tasa > 0 ? `Tasa del día (${formatRate(tasa)})` : 'Moneda'}</span>
+              <span class="muted small">${tasa > 0 ? 'Equivalente en Bs.' : 'Moneda'}</span>
               <strong id="pay-bs-summary">${tasa > 0 ? formatBs(montoInputVal, tasa) : 'Dólares (USD)'}</strong>
             </div>
           </div>
@@ -807,7 +806,7 @@ function renderPaymentPortal() {
             ${montoInputVal > saldoActualUsd + 0.01
               ? `<span class="text-red">⚠️ El valor supera el saldo restante de <strong>${formatMoney(saldoActualUsd, settingsLike)}</strong>.</span>`
               : (isPartialInput
-                ? `<span>🟡 <strong>Abono parcial:</strong> Después de aprobar este pago, quedará un saldo de <strong>${formatMoney(restaraPreview, settingsLike)}</strong>${tasa > 0 ? ` (${formatBs(restaraPreview, tasa)} @ ${formatRate(tasa)})` : ''}.</span>`
+                ? `<span>🟡 <strong>Abono parcial:</strong> Después de aprobar este pago, quedará un saldo de <strong>${formatMoney(restaraPreview, settingsLike)}</strong>${tasa > 0 ? ` (${formatBs(restaraPreview, tasa)})` : ''}.</span>`
                 : `<span class="text-green">✅ <strong>Pago total:</strong> Con este valor cubres todo el saldo pendiente.</span>`
               )}
           </div>
@@ -854,7 +853,7 @@ function renderPaymentPortal() {
       } else if (val > saldoActualUsd + 0.01) {
         remEl.innerHTML = `<span class="text-red">⚠️ El valor supera el saldo restante de <strong>${formatMoney(saldoActualUsd, settingsLike)}</strong>.</span>`;
       } else if (rem > 0.009) {
-        remEl.innerHTML = `<span>🟡 <strong>Abono parcial:</strong> Después de aprobar este pago, quedará un saldo de <strong>${formatMoney(rem, settingsLike)}</strong>${tasa > 0 ? ` (${formatBs(rem, tasa)} @ ${formatRate(tasa)})` : ''}.</span>`;
+        remEl.innerHTML = `<span>🟡 <strong>Abono parcial:</strong> Después de aprobar este pago, quedará un saldo de <strong>${formatMoney(rem, settingsLike)}</strong>${tasa > 0 ? ` (${formatBs(rem, tasa)})` : ''}.</span>`;
       } else {
         remEl.innerHTML = `<span class="text-green">✅ <strong>Pago total:</strong> Con este valor cubres todo el saldo pendiente.</span>`;
       }

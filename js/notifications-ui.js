@@ -179,9 +179,9 @@ export function openRemainingBalanceShareModal({
     `Hola ${clienteNombre}, confirmamos tu abono ✅`,
     resumen ? `• Pedido: ${resumen}` : '',
     totalVentaUsd > 0 ? `• Total del pedido: ${formatMoney(totalVentaUsd, settings)}` : '',
-    montoAbonoUsd > 0 ? `• Abono aprobado: *${formatMoney(montoAbonoUsd, settings)}*${tasaAbono > 0 ? ` (${formatBs(montoAbonoUsd, tasaAbono)} @ ${formatRate(tasaAbono)})` : ''}` : '',
+    montoAbonoUsd > 0 ? `• Abono aprobado: *${formatMoney(montoAbonoUsd, settings)}*${tasaAbono > 0 ? ` (${formatBs(montoAbonoUsd, tasaAbono)})` : ''}` : '',
     pagadoAcumuladoUsd > 0 ? `• Total abonado: ${formatMoney(pagadoAcumuladoUsd, settings)}` : '',
-    `• *Saldo restante por pagar: ${formatMoney(saldoRestanteUsd, settings)}*${tasaHoy > 0 ? ` (Ref. hoy: ${formatBs(saldoRestanteUsd, tasaHoy)} @ ${formatRate(tasaHoy)})` : ''}`,
+    `• *Saldo restante por pagar: ${formatMoney(saldoRestanteUsd, settings)}*${tasaHoy > 0 ? ` (${formatBs(saldoRestanteUsd, tasaHoy)})` : ''}`,
     ...getActivePagoMovilLinesForShare(settings),
     ...(link ? ['', `🔗 *Enlace seguro para reportar el pago restante:*`, link] : []),
     `¡Muchas gracias!`
@@ -190,7 +190,7 @@ export function openRemainingBalanceShareModal({
   openModal(title, `
     <div class="list-stack">
       <div class="sync-info-box" style="background:#ECFDF5;border-color:#A7F3D0;">
-        <div class="text-green"><strong>✅ Abono aprobado:</strong> ${formatMoney(montoAbonoUsd, settings)}${tasaAbono > 0 ? ` (${formatBs(montoAbonoUsd, tasaAbono)} @ ${formatRate(tasaAbono)})` : ''}</div>
+        <div class="text-green"><strong>✅ Abono aprobado:</strong> ${formatMoney(montoAbonoUsd, settings)}${tasaAbono > 0 ? ` (${formatBs(montoAbonoUsd, tasaAbono)})` : ''}</div>
         ${totalVentaUsd > 0 ? `<div class="small">Total pedido: ${formatMoney(totalVentaUsd, settings)} · Acumulado pagado: ${formatMoney(pagadoAcumuladoUsd, settings)}</div>` : ''}
       </div>
       <div class="live-summary-bar">
@@ -199,7 +199,7 @@ export function openRemainingBalanceShareModal({
           <strong class="text-red">${formatMoney(saldoRestanteUsd, settings)}</strong>
         </div>
         <div class="text-right">
-          <span class="muted small">${tasaHoy > 0 ? `Tasa del día (${formatRate(tasaHoy)})` : 'Moneda'}</span>
+          <span class="muted small">${tasaHoy > 0 ? 'Equivalente en Bs.' : 'Moneda'}</span>
           <strong>${tasaHoy > 0 ? formatBs(saldoRestanteUsd, tasaHoy) : 'USD'}</strong>
         </div>
       </div>
