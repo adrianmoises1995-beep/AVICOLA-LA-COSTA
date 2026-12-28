@@ -317,6 +317,12 @@ function renderCatalog() {
   }
 
   const cartonesPorCaja = Math.max(1, Number(cat.equivalencias?.cartonesPorCaja) || 12);
+  const availableTypes = EGG_TYPES.filter((tipo) => (Number(cat.stock?.[tipo]?.disponibleCartones) || 0) > 0);
+  for (const tipo of EGG_TYPES) {
+    if (!availableTypes.includes(tipo) && orderState.cart[tipo]) {
+      orderState.cart[tipo].cantidad = 0;
+    }
+  }
   const totals = computeOrderTotals();
 
   main.innerHTML = `
@@ -328,44 +334,48 @@ function renderCatalog() {
         </div>
       </div>
 
-      <div class="egg-input-grid">
-        ${EGG_TYPES.map((tipo) => {
-          const st = cat.stock?.[tipo] || { disponibleCartones: 0, disponibleHuevos: 0 };
-          const pCart = Number(cat.precios?.[tipo]?.carton) || 0;
-          const pCaja = Number(cat.precios?.[tipo]?.caja) || 0;
-          const row = orderState.cart[tipo];
-          const isOut = st.disponibleCartones <= 0;
-          return `
-            <div class="egg-input-card" style="${isOut ? 'opacity:0.65;' : ''}">
-              <div class="egg-input-header">
-                <span class="egg-badge egg-${tipo.toLowerCase()}">Tipo ${tipo}</span>
-                <span class="badge ${isOut ? 'badge-red' : 'badge-green'}">
-                  ${isOut ? 'Agotado' : `${formatNumber(st.disponibleCartones, 1)} cart. disp.`}
-                </span>
+      ${availableTypes.length === 0 ? `
+        <p class="empty-state">Actualmente no hay huevos disponibles para pedido. Consulta nuevamente más tarde.</p>
+      ` : `
+        <div class="egg-input-grid">
+          ${availableTypes.map((tipo) => {
+            const st = cat.stock?.[tipo] || { disponibleCartones: 0, disponibleHuevos: 0 };
+            const pCart = Number(cat.precios?.[tipo]?.carton) || 0;
+            const pCaja = Number(cat.precios?.[tipo]?.caja) || 0;
+            const row = orderState.cart[tipo];
+            return `
+              <div class="egg-input-card">
+                <div class="egg-input-header">
+                  <span class="egg-badge egg-${tipo.toLowerCase()}">Tipo ${tipo}</span>
+                  <span class="badge badge-green">
+                    ${formatNumber(st.disponibleCartones, 1)} cart. disp.
+                  </span>
+                </div>
+                <div class="small muted mb-xs">
+                  Cartón: <strong>${formatMoney(pCart, settingsLike)}</strong>
+                  · Caja: <strong>${formatMoney(pCaja, settingsLike)}</strong>
+                </div>
+                <div class="segmented-pills two-cols mb-xs">
+                  <button type="button" class="seg-btn ${row.unidad === 'carton' ? 'active' : ''}" data-ord-unit="carton" data-ord-tipo="${tipo}">
+                    <strong>Cartón</strong>
+                  </button>
+                  <button type="button" class="seg-btn ${row.unidad === 'caja' ? 'active' : ''}" data-ord-unit="caja" data-ord-tipo="${tipo}">
+                    <strong>Caja</strong>
+                  </button>
+                </div>
+                <div class="stepper">
+                  <button type="button" class="step-btn" data-ord-step="-1" data-ord-tipo="${tipo}">−</button>
+                  <input type="number" min="0" step="0.5" inputmode="decimal" data-ord-qty="${tipo}" value="${row.cantidad}" />
+                  <button type="button" class="step-btn" data-ord-step="1" data-ord-tipo="${tipo}">+</button>
+                </div>
               </div>
-              <div class="small muted mb-xs">
-                Cartón: <strong>${formatMoney(pCart, settingsLike)}</strong>
-                · Caja: <strong>${formatMoney(pCaja, settingsLike)}</strong>
-              </div>
-              <div class="segmented-pills two-cols mb-xs">
-                <button type="button" class="seg-btn ${row.unidad === 'carton' ? 'active' : ''}" data-ord-unit="carton" data-ord-tipo="${tipo}" ${isOut ? 'disabled' : ''}>
-                  <strong>Cartón</strong>
-                </button>
-                <button type="button" class="seg-btn ${row.unidad === 'caja' ? 'active' : ''}" data-ord-unit="caja" data-ord-tipo="${tipo}" ${isOut ? 'disabled' : ''}>
-                  <strong>Caja</strong>
-                </button>
-              </div>
-              <div class="stepper">
-                <button type="button" class="step-btn" data-ord-step="-1" data-ord-tipo="${tipo}" ${isOut ? 'disabled' : ''}>−</button>
-                <input type="number" min="0" step="0.5" inputmode="decimal" data-ord-qty="${tipo}" value="${row.cantidad}" ${isOut ? 'disabled' : ''} />
-                <button type="button" class="step-btn" data-ord-step="1" data-ord-tipo="${tipo}" ${isOut ? 'disabled' : ''}>+</button>
-              </div>
-            </div>
-          `;
-        }).join('')}
-      </div>
+            `;
+          }).join('')}
+        </div>
+      `}
     </section>
 
+    ${availableTypes.length === 0 ? '' : `
     <section class="card form-card">
       <div class="card-head">
         <div>
@@ -423,7 +433,10 @@ function renderCatalog() {
         </button>
       </form>
     </section>
+    `}
   `;
+
+  if (availableTypes.length === 0) return;
 
   bindCopyPagoMovil(main, cat);
   bindProofFileInput(main, 'pub', orderState, renderCatalog);

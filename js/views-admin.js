@@ -110,13 +110,18 @@ function buildCatalogWhatsAppMessage(state, client = null) {
   const orderLink = buildCatalogOrderUrl(client);
   const saludo = client?.nombre ? `Hola ${client.nombre},` : '¡Hola!';
 
-  const lines = EGG_TYPES.map((t) => {
-    const disp = inv.byType[t]?.disponibleCartones || 0;
-    const pCart = Number(settings?.precios?.[t]?.carton) || 0;
-    const pCaja = Number(settings?.precios?.[t]?.caja) || 0;
-    if (disp <= 0) return `• Tipo ${t}: Agotado temporalmente`;
-    return `• *Tipo ${t}*: ${formatNumber(disp, 1)} cart. disp. → ${formatMoney(pCart, settings)}/cart. | ${formatMoney(pCaja, settings)}/caja`;
-  });
+  const lines = EGG_TYPES
+    .filter((t) => (Number(inv.byType[t]?.disponibleCartones) || 0) > 0)
+    .map((t) => {
+      const disp = inv.byType[t].disponibleCartones;
+      const pCart = Number(settings?.precios?.[t]?.carton) || 0;
+      const pCaja = Number(settings?.precios?.[t]?.caja) || 0;
+      return `• *Tipo ${t}*: ${formatNumber(disp, 1)} cart. disp. → ${formatMoney(pCart, settings)}/cart. | ${formatMoney(pCaja, settings)}/caja`;
+    });
+
+  if (lines.length === 0) {
+    lines.push('• Por los momentos no hay stock disponible. Te avisaremos apenas tengamos producción.');
+  }
 
   return [
     `🥚 *${settings?.nombreGranja || 'Granja Avícola La Costa'}*`,
@@ -1439,6 +1444,8 @@ export function renderVentasView(container, state, uiState) {
       const cid = btn.dataset.clientHistory;
       const c = clientesConSaldo.find((x) => x.id === cid);
       if (!c) return;
+      const activity = store.getClientActivityMatches(c);
+      const totalActivity = activity.sales.length + activity.orders.length + activity.paymentReports.length;
       openModal(`Historial: ${c.nombre}`, `
         <div class="kpi-strip-2 mb-sm">
           <div class="kpi-mini">
@@ -1479,6 +1486,16 @@ export function renderVentasView(container, state, uiState) {
             }).join('')}
           </div>
         `}
+        ${totalActivity > 0 ? `
+          <div class="sync-info-box mt-sm" style="border-color:#FCA5A5;background:#FEF2F2;">
+            <div class="small">
+              <strong>🧹 Registros asociados:</strong> ${activity.sales.length} venta(s), ${activity.orders.length} pedido(s), ${activity.paymentReports.length} reporte(s) de pago.
+            </div>
+            <button type="button" class="btn btn-ghost-danger btn-sm btn-block mt-xs" id="btn-purge-client-records">
+              🧹 Borrar pruebas / registros de ${escapeHtml(c.nombre)}
+            </button>
+          </div>
+        ` : ''}
       `, (sheet) => {
         sheet.querySelectorAll('[data-modal-pay]').forEach((pbtn) => {
           pbtn.addEventListener('click', () => {
@@ -1493,6 +1510,19 @@ export function renderVentasView(container, state, uiState) {
             closeModal();
             await openSalePaymentLinkModal(lbtn.dataset.modalLink);
           });
+        });
+        sheet.querySelector('#btn-purge-client-records')?.addEventListener('click', async () => {
+          const msg = `¿Eliminar TODOS los registros asociados a "${c.nombre}"?\n\n` +
+            `• ${activity.sales.length} venta(s) (los huevos volverán al stock)\n` +
+            `• ${activity.orders.length} pedido(s)\n` +
+            `• ${activity.paymentReports.length} reporte(s) de pago / cobros\n\n` +
+            `La ficha del cliente se conservará para nuevas pruebas y no se tocarán otros registros.`;
+          if (!confirm(msg)) return;
+          const res = await store.purgeClientActivity(c, { deleteClient: false });
+          closeModal();
+          showToast(
+            `Limpieza lista: ${res.deletedSales} venta(s), ${res.deletedOrders} pedido(s), ${res.deletedPaymentReports} reporte(s) eliminados`
+          );
         });
       });
     });

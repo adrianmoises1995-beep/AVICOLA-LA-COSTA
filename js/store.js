@@ -1659,6 +1659,95 @@ class DataStore {
     }
   }
 
+  getClientActivityMatches(clientRef) {
+    const clientId = typeof clientRef === 'string' ? clientRef : (clientRef?.id && !clientRef.isAdHoc ? clientRef.id : '');
+    const nombre = typeof clientRef === 'object' ? (clientRef?.nombre || '') : ((this.state.clients || []).find((c) => c.id === clientId)?.nombre || '');
+    const telefono = typeof clientRef === 'object' ? (clientRef?.telefono || '') : ((this.state.clients || []).find((c) => c.id === clientId)?.telefono || '');
+    const nameKey = normalizeClientName(nombre);
+    const phoneKey = normalizePhoneKey(telefono);
+
+    const matches = (item) => {
+      if (!item) return false;
+      if (clientId && item.clienteId && item.clienteId === clientId) return true;
+      if (nameKey && normalizeClientName(item.clienteNombre) === nameKey) return true;
+      if (phoneKey && normalizePhoneKey(item.clienteTelefono) === phoneKey) return true;
+      return false;
+    };
+
+    return {
+      clientId,
+      nombre: nombre || 'Cliente',
+      sales: (this.state.sales || []).filter(matches),
+      orders: (this.state.orders || []).filter(matches),
+      paymentReports: (this.state.paymentReports || []).filter(matches)
+    };
+  }
+
+  async purgeClientActivity(clientRef, { deleteClient = false } = {}) {
+    const found = this.getClientActivityMatches(clientRef);
+    const nowIso = new Date().toISOString();
+    const removeIds = (colName, items) => {
+      if (!items.length) return;
+      const idSet = new Set(items.map((x) => x.id).filter(Boolean));
+      this.state[colName] = (this.state[colName] || []).filter((x) => !idSet.has(x.id));
+      if (!this.cloudMeta.deleted[colName]) this.cloudMeta.deleted[colName] = {};
+      for (const id of idSet) {
+        this.cloudMeta.deleted[colName][id] = nowIso;
+      }
+    };
+
+    removeIds('sales', found.sales);
+    removeIds('orders', found.orders);
+    removeIds('paymentReports', found.paymentReports);
+
+    if (deleteClient && found.clientId) {
+      this.state.clients = (this.state.clients || []).filter((c) => c.id !== found.clientId);
+      if (!this.cloudMeta.deleted.clients) this.cloudMeta.deleted.clients = {};
+      this.cloudMeta.deleted.clients[found.clientId] = nowIso;
+    }
+
+    this.saveLocal();
+    this.notify();
+
+    if (this.fb) {
+      const { db, fsMod } = this.fb;
+      for (const [colName, items] of [
+        ['sales', found.sales],
+        ['orders', found.orders],
+        ['paymentReports', found.paymentReports]
+      ]) {
+        for (const item of items) {
+          if (item.id) await fsMod.deleteDoc(fsMod.doc(db, 'farms', FARM_ID, colName, item.id));
+        }
+      }
+      if (deleteClient && found.clientId) {
+        await fsMod.deleteDoc(fsMod.doc(db, 'farms', FARM_ID, 'clients', found.clientId));
+      }
+    }
+
+    await this.recordAudit(
+      'eliminar',
+      'Limpieza Pruebas',
+      `Eliminó registros de ${found.nombre}: ${found.sales.length} venta(s), ${found.orders.length} pedido(s), ${found.paymentReports.length} reporte(s) de pago${deleteClient ? ' y ficha cliente' : ''}`
+    );
+
+    if (this.syncStatus.mode === 'cloud') {
+      if (this.cloudPushTimer) {
+        clearTimeout(this.cloudPushTimer);
+        this.cloudPushTimer = null;
+      }
+      await this.syncNow({ force: true });
+    }
+
+    return {
+      nombre: found.nombre,
+      deletedSales: found.sales.length,
+      deletedOrders: found.orders.length,
+      deletedPaymentReports: found.paymentReports.length,
+      deletedClient: Boolean(deleteClient && found.clientId)
+    };
+  }
+
   hasLocalOnlyData() {
     return (
       this.state.productions.length > 0 ||
