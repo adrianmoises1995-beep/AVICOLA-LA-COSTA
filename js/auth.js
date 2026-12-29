@@ -272,7 +272,7 @@ export async function registerBiometric() {
       user: {
         id: userId,
         name: 'acceso-la-costa',
-        displayName: 'Usuario Granja La Costa'
+        displayName: 'Usuario Granja Avícola La Costa'
       },
       pubKeyCredParams: [
         { alg: -7, type: 'public-key' },   // ES256

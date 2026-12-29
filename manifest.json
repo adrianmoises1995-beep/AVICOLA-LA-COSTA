@@ -1,6 +1,6 @@
 {
   "name": "Granja Avícola La Costa — Gestión y Sincronización",
-  "short_name": "Avícola La Costa",
+  "short_name": "Granja Avícola La Costa",
   "description": "Control de producción de huevos, inventario automático, ventas, cobros, insumos y rentabilidad en tiempo real.",
   "start_url": "./index.html",
   "scope": "./",

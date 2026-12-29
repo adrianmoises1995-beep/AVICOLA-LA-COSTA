@@ -217,6 +217,20 @@ function sanitizeFarmId(raw) {
   return clean || 'avicola-leo';
 }
 
+function normalizeFarmName(raw) {
+  const clean = String(raw || '').trim();
+  if (!clean) return 'Granja Avícola La Costa';
+  const key = clean
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  if (key === 'avicola leo' || key === 'granja avicola leo' || key === 'avicola la costa') {
+    return 'Granja Avícola La Costa';
+  }
+  return clean;
+}
+
 function normalizeClientName(name) {
   return String(name || '')
     .normalize('NFD')
@@ -437,7 +451,7 @@ function buildPublicCatalog(remoteData) {
       };
 
   return {
-    nombreGranja: settings.nombreGranja || 'Granja Avícola La Costa',
+    nombreGranja: normalizeFarmName(settings.nombreGranja),
     moneda: settings.moneda || '$',
     tasaBCV: Number(settings.tasaBCV) || 0,
     equivalencias: eq,
@@ -672,7 +686,9 @@ export async function GET(request) {
         ok: true,
         exists: remote.exists,
         security: sec && sec.passwordHash ? sec : null,
-        nombreGranja: remote.data?.state?.settings?.nombreGranja || null
+        nombreGranja: remote.data?.state?.settings?.nombreGranja
+          ? normalizeFarmName(remote.data.state.settings.nombreGranja)
+          : null
       });
     }
 

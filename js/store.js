@@ -17,7 +17,8 @@ const BCV_REFRESH_INTERVAL_MS = 30 * 60 * 1000;
 const BCV_RETRY_BACKOFF_MS = 2 * 60 * 1000;
 const MAX_AUDIT_LOGS = 200;
 const DEVICE_ACTOR_KEY = 'avicola_costa_actor_v1';
-const ROLE_STORAGE_KEY = 'avicola_leo_role_v1';
+const ROLE_STORAGE_KEY = 'avicola_costa_role_v1';
+const LEGACY_ROLE_STORAGE_KEY = 'avicola_leo_role_v1';
 
 export function getCaracasTodayISO(date = new Date()) {
   try {
@@ -179,7 +180,7 @@ export function setSavedDeviceName(name) {
 export function getCurrentActorInfo() {
   let role = 'all';
   try {
-    role = localStorage.getItem(ROLE_STORAGE_KEY) || 'all';
+    role = localStorage.getItem(ROLE_STORAGE_KEY) || localStorage.getItem(LEGACY_ROLE_STORAGE_KEY) || 'all';
   } catch {
     role = 'all';
   }
@@ -284,7 +285,22 @@ export const DEFAULT_SETTINGS = {
   }
 };
 
-const LOCAL_STORAGE_KEY = `avicola_leo_data_v1_${FARM_ID}`;
+const LOCAL_STORAGE_KEY = `avicola_costa_data_v1_${FARM_ID}`;
+const LEGACY_LOCAL_STORAGE_KEY = `avicola_leo_data_v1_${FARM_ID}`;
+
+function normalizeFarmName(raw) {
+  const clean = String(raw || '').trim();
+  if (!clean) return '';
+  const key = clean
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  if (key === 'avicola leo' || key === 'granja avicola leo' || key === 'avicola la costa') {
+    return 'Granja Avícola La Costa';
+  }
+  return clean;
+}
 
 function clone(obj) {
   return JSON.parse(JSON.stringify(obj));
@@ -293,9 +309,7 @@ function clone(obj) {
 function mergeSettings(incoming) {
   const base = clone(DEFAULT_SETTINGS);
   if (!incoming || typeof incoming !== 'object') return base;
-  const normalizedName = incoming.nombreGranja === 'Granja Avícola Leo'
-    ? 'Granja Avícola La Costa'
-    : incoming.nombreGranja;
+  const normalizedName = normalizeFarmName(incoming.nombreGranja);
 
   // Migrar configuración inicial antigua (COP) a USD estándares si no fue editada a dólares
   const isLegacyCopDefaults =
@@ -464,7 +478,18 @@ class DataStore {
 
   loadLocal() {
     try {
-      const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+      let raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+      if (!raw) {
+        const legacyRaw = localStorage.getItem(LEGACY_LOCAL_STORAGE_KEY);
+        if (legacyRaw) {
+          raw = legacyRaw;
+          try {
+            localStorage.setItem(LOCAL_STORAGE_KEY, legacyRaw);
+          } catch {
+            // ignore quota errors during migration
+          }
+        }
+      }
       if (raw) {
         const parsed = JSON.parse(raw);
         this.state.settings = mergeSettings(parsed.settings);

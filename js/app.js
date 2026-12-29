@@ -20,7 +20,8 @@ import {
   openNotificationsModal
 } from './notifications-ui.js';
 
-const ROLE_STORAGE_KEY = 'avicola_leo_role_v1';
+const ROLE_STORAGE_KEY = 'avicola_costa_role_v1';
+const LEGACY_ROLE_STORAGE_KEY = 'avicola_leo_role_v1';
 
 const TABS = [
   { id: 'produccion', label: 'Producción', icon: '🥚', roles: ['campo', 'all'] },
@@ -31,8 +32,23 @@ const TABS = [
   { id: 'config', label: 'Ajustes', icon: '⚙️', roles: ['campo', 'admin', 'all'] }
 ];
 
+function readInitialRole() {
+  try {
+    const current = localStorage.getItem(ROLE_STORAGE_KEY);
+    if (current) return current;
+    const legacy = localStorage.getItem(LEGACY_ROLE_STORAGE_KEY);
+    if (legacy) {
+      localStorage.setItem(ROLE_STORAGE_KEY, legacy);
+      return legacy;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'all';
+}
+
 const uiState = {
-  role: localStorage.getItem(ROLE_STORAGE_KEY) || 'all', // 'campo' | 'admin' | 'all'
+  role: readInitialRole(), // 'campo' | 'admin' | 'all'
   activeTab: 'produccion',
   deferredInstallPrompt: null,
   lastRenderedAuthState: null

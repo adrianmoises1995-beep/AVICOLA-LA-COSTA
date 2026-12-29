@@ -8,7 +8,7 @@ Esta aplicación web progresiva (PWA) está lista para funcionar de inmediato en
 
 1. Entra a [https://console.firebase.google.com/](https://console.firebase.google.com/) e inicia sesión con una cuenta de Google.
 2. Haz clic en **"Agregar proyecto"** (o *Create a project*).
-3. Escribe un nombre, por ejemplo `avicola-leo`, desactiva Google Analytics si no lo necesitas y haz clic en **Crear proyecto**.
+3. Escribe un nombre, por ejemplo `avicola-la-costa`, desactiva Google Analytics si no lo necesitas y haz clic en **Crear proyecto**.
 
 ---
 
@@ -26,14 +26,14 @@ Esta aplicación web progresiva (PWA) está lista para funcionar de inmediato en
 > rules_version = '2';
 > service cloud.firestore {
 >   match /databases/{database}/documents {
->     // Cambia "avicola-leo" si modificaste FARM_ID en js/firebase-config.js
->     match /farms/avicola-leo/{document=**} {
+>     // Usa el mismo valor de FARM_ID configurado en js/firebase-config.js (o en Vercel)
+>     match /farms/avicola-la-costa/{document=**} {
 >       allow read, write: if true;
 >     }
 >   }
 > }
 > ```
-> **Consejo de privacidad:** En `js/firebase-config.js`, puedes cambiar `FARM_ID = "avicola-leo"` por un código privado conocido solo por ti y tu hijo (por ejemplo `"avicola-leo-9482"`), y usar ese mismo código en la regla anterior. Así nadie más podrá adivinar la ruta de tu granja.
+> **Consejo de privacidad:** En `js/firebase-config.js` (o con la variable de entorno `FARM_ID`), puedes usar un código privado conocido solo por ti y tu hijo (por ejemplo `"avicola-la-costa-9482"`), y usar ese mismo código en la regla anterior. *(Si ya tenías datos previos en producción usando `avicola-leo`, conserva ese `FARM_ID` para no desconectar tus datos ni enlaces existentes).*
 
 ---
 
@@ -54,10 +54,10 @@ export const FIREBASE_CONFIG = {
   appId: "1:1234567890:web:abcdef123456"
 };
 
-export const FARM_ID = "avicola-leo";
+export const FARM_ID = "avicola-la-costa";
 ```
 
-`5. Guarda el archivo `js/firebase-config.js`.
+5. Guarda el archivo `js/firebase-config.js`.
 
 ---
 
@@ -68,8 +68,8 @@ Como la app está construida en **HTML/CSS/JS limpio sin compilación previa**, 
 ### Opción A: Netlify Drop (La más rápida, 30 segundos)
 1. Crea una cuenta gratuita en [https://app.netlify.com/](https://app.netlify.com/).
 2. Entra a [https://app.netlify.com/drop](https://app.netlify.com/drop).
-3. Arrastra la carpeta completa **`app avicola leo`** dentro del recuadro en el navegador.
-4. En segundos te dará un enlace HTTPS (ej: `https://avicola-leo.netlify.app`). ¡Listo!
+3. Arrastra la carpeta completa **`AVICOLA-LA-COSTA`** dentro del recuadro en el navegador.
+4. En segundos te dará un enlace HTTPS (ej: `https://avicola-la-costa.netlify.app`). ¡Listo!
    *(Si luego editas `js/firebase-config.js`, puedes volver a arrastrar la carpeta en la pestaña "Deploys" de tu sitio en Netlify para actualizarlo).*
 
 ### Opción B: Vercel (Gratis, conectando con GitHub)
