@@ -422,13 +422,20 @@ export function calculateClientBalances(clients = [], sales = []) {
     entry.ventas.push(s);
   }
 
-  const all = Array.from(map.values()).map((c) => ({
-    ...c,
-    totalComprado: Math.round(c.totalComprado * 100) / 100,
-    totalPagado: Math.round(c.totalPagado * 100) / 100,
-    saldoPendiente: Math.round(c.saldoPendiente * 100) / 100,
-    ventas: [...c.ventas].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''))
-  }));
+  const all = Array.from(map.values()).map((c) => {
+    const ventasSorted = [...c.ventas].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
+    const ventasPendientes = c.ventas
+      .filter((s) => !getSalePaymentSummary(s).isPaid)
+      .sort((a, b) => (a.fecha || '').localeCompare(b.fecha || ''));
+    return {
+      ...c,
+      totalComprado: Math.round(c.totalComprado * 100) / 100,
+      totalPagado: Math.round(c.totalPagado * 100) / 100,
+      saldoPendiente: Math.round(c.saldoPendiente * 100) / 100,
+      ventas: ventasSorted,
+      ventasPendientes
+    };
+  });
 
   all.sort((a, b) => b.saldoPendiente - a.saldoPendiente || a.nombre.localeCompare(b.nombre));
 
@@ -1823,7 +1830,9 @@ export function getDebtAgingInfo(sale, todayISO = getTodayISO()) {
 }
 
 export function getDebtorAgingSummary(debtor, todayISO = getTodayISO()) {
-  const ventas = Array.isArray(debtor?.ventasPendientes) ? debtor.ventasPendientes : [];
+  const ventas = Array.isArray(debtor?.ventasPendientes)
+    ? debtor.ventasPendientes
+    : (Array.isArray(debtor?.ventas) ? debtor.ventas.filter((s) => !getSalePaymentSummary(s).isPaid) : []);
   let maxDias = 0;
   let oldestFecha = '';
   for (const s of ventas) {

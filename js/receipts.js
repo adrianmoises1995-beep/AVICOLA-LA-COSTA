@@ -191,7 +191,10 @@ export function openClientStatementModal(debtor, state) {
   if (!debtor) return;
   const { settings } = state;
   const todayISO = getTodayISO();
-  const ventas = [...(debtor.ventasPendientes || [])].sort((a, b) => String(a.fecha || '').localeCompare(String(b.fecha || '')));
+  const rawPending = Array.isArray(debtor.ventasPendientes)
+    ? debtor.ventasPendientes
+    : (Array.isArray(debtor.ventas) ? debtor.ventas.filter((s) => !getSalePaymentSummary(s).isPaid) : []);
+  const ventas = [...rawPending].sort((a, b) => String(a.fecha || '').localeCompare(String(b.fecha || '')));
 
   openModal(`📄 Estado de Cuenta — ${debtor.nombre}`, `
     <div class="list-stack">

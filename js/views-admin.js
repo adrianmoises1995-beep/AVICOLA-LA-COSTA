@@ -1782,12 +1782,12 @@ export function renderFinanzasView(container, state, uiState) {
           <h3>🧾 Lista de Deudores Activos (Antigüedad)</h3>
           <span class="badge badge-amber">${formatMoney(cf.totalPorCobrarGlobal, settings)}</span>
         </div>
-        <div class="list-stack mb-sm" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;">
+        <div class="aging-grid mb-sm">
           ${Object.values(agingSummary.buckets).map((b) => `
-            <div class="sync-info-box" style="margin:0;padding:8px 10px;text-align:center;">
+            <div class="aging-box">
               <span class="badge ${b.cls}">${escapeHtml(b.label)}</span>
-              <div style="margin-top:4px;"><strong>${formatMoney(b.usd, settings)}</strong></div>
-              <div class="small muted">${b.count} fact.</div>
+              <strong class="aging-amount">${formatMoney(b.usd, settings)}</strong>
+              <span class="small muted">${b.count} fact.</span>
             </div>
           `).join('')}
         </div>
@@ -1795,16 +1795,19 @@ export function renderFinanzasView(container, state, uiState) {
           ${cf.deudores.map((d) => {
             const ag = getDebtorAgingSummary(d, todayISO);
             return `
-            <div class="list-item">
+            <div class="list-item debtor-item">
               <div class="list-item-main">
                 <div class="list-title">
                   <strong>${escapeHtml(d.nombre)}</strong>
-                  <span class="text-red"><strong>${formatMoney(d.saldoPendiente, settings)}</strong></span>
                   <span class="badge ${ag.badgeClass}">${escapeHtml(ag.label)}</span>
                 </div>
-                <div class="list-sub">${d.pendientesCount} factura(s) pendiente(s)${d.telefono ? ` · 📱 ${escapeHtml(d.telefono)}` : ''}</div>
+                <div class="debtor-amount-row">
+                  <strong class="text-red">${formatMoney(d.saldoPendiente, settings)}</strong>
+                  ${settings.tasaBCV ? `<span class="small muted">(${formatBs(d.saldoPendiente, settings.tasaBCV)})</span>` : ''}
+                </div>
+                <div class="list-sub">${d.pendientesCount} factura(s) pendiente(s)${ag.oldestFecha ? ` · Desde ${formatShortDateES(ag.oldestFecha)}` : ''}${d.telefono ? ` · 📱 ${escapeHtml(d.telefono)}` : ''}</div>
               </div>
-              <div class="inline-mini-actions">
+              <div class="list-actions debtor-actions">
                 <button type="button" class="btn btn-secondary btn-sm" data-stmt-fin-debtor="${escapeHtml(d.id)}" title="Imprimir estado de cuenta PDF">📄 PDF</button>
                 <button type="button" class="btn btn-secondary btn-sm" data-wa-fin-debtor="${escapeHtml(d.id)}" title="Enviar estado de cuenta por WhatsApp">📲 WA</button>
                 <button type="button" class="btn btn-pay btn-sm" data-pay-debtor="${escapeHtml(d.id)}">💰 Cobrar 1ra</button>
@@ -1835,7 +1838,9 @@ export function renderFinanzasView(container, state, uiState) {
                   Fecha: ${formatShortDateES(e.fecha)}${e.fechaVencimiento ? ` · Vence: <strong class="${e.fechaVencimiento < todayISO ? 'text-red' : ''}">${formatShortDateES(e.fechaVencimiento)}</strong>` : ''}
                 </div>
               </div>
-              <button type="button" class="btn btn-pay btn-sm" data-pay-fin-exp="${escapeHtml(e.id)}">💰 Pagar</button>
+              <div class="list-actions">
+                <button type="button" class="btn btn-pay btn-sm" data-pay-fin-exp="${escapeHtml(e.id)}">💰 Pagar</button>
+              </div>
             </div>
           `).join('')}
         </div>

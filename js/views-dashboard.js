@@ -665,11 +665,11 @@ export function renderDashboardView(container, state, dashState, onRerender) {
               return `
                 <div class="stats-bar-card">
                   <div class="stats-bar-head">
-                    <span><strong>${escapeHtml(d.nombre)}</strong> <small class="muted">(${d.pendientesCount} fact.)</small> <span class="badge ${ag.badgeClass}">${escapeHtml(ag.label)}</span></span>
-                    <span class="text-right">
+                    <div class="list-title"><strong>${escapeHtml(d.nombre)}</strong> <small class="muted">(${d.pendientesCount} fact.)</small> <span class="badge ${ag.badgeClass}">${escapeHtml(ag.label)}</span></div>
+                    <div class="debtor-amount-row">
                       <strong class="text-red">${formatMoney(d.saldoPendiente, settings)}</strong>
-                      <div class="small muted">${formatBs(d.saldoPendiente, tasaActiva)}</div>
-                    </span>
+                      <span class="small muted">(${formatBs(d.saldoPendiente, tasaActiva)})</span>
+                    </div>
                   </div>
                   <div class="stats-bar-track">
                     <div class="stats-bar-fill" style="width:${pct.toFixed(1)}%;background:${ag.dias > 30 ? '#DC2626' : '#D97706'}"></div>
