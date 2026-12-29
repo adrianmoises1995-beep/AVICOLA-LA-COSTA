@@ -6,6 +6,7 @@ import {
   calculateBreakEven,
   calculateRateLinesReport,
   calculateProfitabilitySeries,
+  getDebtorAgingSummary,
   formatCajasYCartones,
   formatShortDateES,
   getTodayISO
@@ -660,17 +661,18 @@ export function renderDashboardView(container, state, dashState, onRerender) {
           <div class="list-stack">
             ${deudores.map((d) => {
               const pct = Math.max(5, (d.saldoPendiente / maxDeudor) * 100);
+              const ag = getDebtorAgingSummary(d, getTodayISO());
               return `
                 <div class="stats-bar-card">
                   <div class="stats-bar-head">
-                    <span><strong>${escapeHtml(d.nombre)}</strong> <small class="muted">(${d.pendientesCount} fact.)</small></span>
+                    <span><strong>${escapeHtml(d.nombre)}</strong> <small class="muted">(${d.pendientesCount} fact.)</small> <span class="badge ${ag.badgeClass}">${escapeHtml(ag.label)}</span></span>
                     <span class="text-right">
                       <strong class="text-red">${formatMoney(d.saldoPendiente, settings)}</strong>
                       <div class="small muted">${formatBs(d.saldoPendiente, tasaActiva)}</div>
                     </span>
                   </div>
                   <div class="stats-bar-track">
-                    <div class="stats-bar-fill" style="width:${pct.toFixed(1)}%;background:#D97706"></div>
+                    <div class="stats-bar-fill" style="width:${pct.toFixed(1)}%;background:${ag.dias > 30 ? '#DC2626' : '#D97706'}"></div>
                   </div>
                 </div>
               `;

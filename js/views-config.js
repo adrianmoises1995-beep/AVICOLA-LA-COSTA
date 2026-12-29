@@ -17,7 +17,10 @@ import { escapeHtml, formatBs, showToast, openModal } from './ui-helpers.js';
 import {
   getStoredAuth,
   createPasswordCredentials,
+  createCampoPinCredentials,
+  clearCampoPin,
   verifyPassword,
+  isCampoSession,
   checkBiometricCapability,
   getRegisteredBiometricId,
   registerBiometric,
@@ -81,8 +84,9 @@ export function renderConfigView(container, state) {
       <div class="btn-grid-2 mt-xs">
         ${syncStatus.mode === 'cloud' ? `
           <button type="button" class="btn btn-primary" id="btn-cloud-sync-now">🔄 Sincronizar Ahora</button>
+          ${!isCampoSession() ? `<button type="button" class="btn btn-secondary" id="btn-cloud-backups">☁️ Respaldos Diarios</button>` : ''}
         ` : ''}
-        <button type="button" class="btn btn-secondary" id="btn-refresh-app">📲 Actualizar App (v1.20.3)</button>
+        <button type="button" class="btn btn-secondary" id="btn-refresh-app">📲 Actualizar App (v1.21.0)</button>
         <button type="button" class="btn btn-secondary" id="btn-fb-guide">📖 Guía Firebase (Opcional)</button>
         ${syncStatus.mode === 'firebase' && store.hasLocalOnlyData() ? `
           <button type="button" class="btn btn-secondary" id="btn-push-local">☁️ Subir datos locales a Firebase</button>
@@ -130,6 +134,7 @@ export function renderConfigView(container, state) {
         <button type="button" class="btn btn-secondary" id="btn-cfg-lock-now">🔒 Bloquear App Ahora</button>
       </div>
 
+      ${!isCampoSession() ? `
       <form id="form-change-password" class="mt-xs">
         <div class="form-row-3">
           ${getStoredAuth(settings) ? `
@@ -147,8 +152,35 @@ export function renderConfigView(container, state) {
             <input type="password" id="sec-conf-pass" minlength="4" autocomplete="new-password" placeholder="Repite clave" required />
           </label>
         </div>
-        <button type="submit" class="btn btn-secondary btn-block">🔑 Actualizar Contraseña</button>
+        <button type="submit" class="btn btn-secondary btn-block">🔑 Actualizar Contraseña Admin</button>
       </form>
+
+      ${getStoredAuth(settings) ? `
+        <div class="sync-info-box mt-sm">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong>👷 PIN de Campo (opcional)</strong>
+            <span class="badge ${getStoredAuth(settings)?.pinCampoHash ? 'badge-green' : 'badge-neutral'}">
+              ${getStoredAuth(settings)?.pinCampoHash ? 'Activo' : 'No configurado'}
+            </span>
+          </div>
+          <p class="small muted mt-xs">Quien entre con este PIN solo verá <strong>Producción, Insumos y Ajustes básicos</strong> (no podrá ver Ventas, Finanzas, Estadísticas ni Tablero).</p>
+          <form id="form-campo-pin" class="mt-xs">
+            <div class="form-row-2">
+              <label class="field">
+                <span>PIN o clave de Campo</span>
+                <input type="password" id="sec-campo-pin" minlength="4" autocomplete="new-password" placeholder="Mín. 4 caracteres" required />
+              </label>
+              <div class="inline-mini-actions" style="align-items:flex-end;">
+                <button type="submit" class="btn btn-secondary btn-sm">💾 Guardar PIN Campo</button>
+                ${getStoredAuth(settings)?.pinCampoHash ? `<button type="button" class="btn btn-ghost-danger btn-sm" id="btn-clear-campo-pin">Quitar</button>` : ''}
+              </div>
+            </div>
+          </form>
+        </div>
+      ` : ''}
+      ` : `
+        <p class="small muted mt-xs">Sesión en <strong>Modo Campo</strong>: para editar contraseñas o roles ingresa con la clave Admin.</p>
+      `}
     </section>
 
     <form id="form-config-granja">
@@ -363,9 +395,53 @@ export function renderConfigView(container, state) {
       // ignore
     }
     const url = new URL(window.location.href);
-    url.searchParams.set('v', '1.20.3');
+    url.searchParams.set('v', '1.21.0');
     url.searchParams.set('t', String(Date.now()));
     window.location.replace(url.toString());
+  });
+
+  container.querySelector('#btn-cloud-backups')?.addEventListener('click', async () => {
+    openModal('☁️ Respaldos Automáticos Diarios', '<p class="muted small">Cargando copias de seguridad...</p>');
+    try {
+      const backups = await store.listCloudBackups();
+      if (!backups.length) {
+        openModal('☁️ Respaldos Automáticos Diarios', `
+          <p class="empty-state">Aún no hay respaldos diarios guardados.<br><span class="small muted">A partir de hoy, cada vez que sincronices se guardará una copia automática diaria (sin que hagas nada manual).</span></p>
+        `);
+        return;
+      }
+      openModal('☁️ Respaldos Automáticos Diarios', `
+        <div class="list-stack">
+          <p class="small muted">La app guarda automáticamente una copia diaria en la nube (últimos 30 días).</p>
+          ${backups.map((b) => `
+            <div class="list-item">
+              <div class="list-item-main">
+                <strong>📅 ${escapeHtml(b.date)}</strong>
+                <div class="small muted">${Math.max(1, Math.round((b.size || 0) / 1024))} KB</div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" data-restore-backup-date="${escapeHtml(b.date)}">♻️ Restaurar</button>
+            </div>
+          `).join('')}
+        </div>
+      `, (sheet) => {
+        sheet.querySelectorAll('[data-restore-backup-date]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const dt = btn.dataset.restoreBackupDate;
+            if (!confirm(`¿Restaurar el respaldo automático del ${dt}? Esto reemplazará los datos actuales por esa copia.`)) return;
+            try {
+              const data = await store.fetchCloudBackup(dt);
+              if (!data) throw new Error('Respaldo vacío');
+              await store.restoreFromJson(data);
+              showToast(`Respaldo del ${dt} restaurado correctamente`);
+            } catch (err) {
+              showToast('Error restaurando respaldo: ' + err.message, 'error');
+            }
+          });
+        });
+      });
+    } catch (err) {
+      openModal('☁️ Respaldos Automáticos Diarios', `<p class="empty-state text-red">No se pudieron cargar los respaldos: ${escapeHtml(err.message)}</p>`);
+    }
   });
 
   container.querySelector('#btn-open-full-audit')?.addEventListener('click', () => {
@@ -415,7 +491,9 @@ export function renderConfigView(container, state) {
       const id = galponesRaw[idx]?.id || generateId('galp');
       const activas = Math.max(0, Math.round(Number(row.querySelector('.g-aves').value) || 0));
       const muertas = getGalponMortalities(id, mortalities);
+      const prev = galponesRaw[idx] || {};
       return {
+        ...prev,
         id,
         nombre: row.querySelector('.g-nombre').value.trim() || `Galpón ${idx + 1}`,
         aves: activas,
@@ -606,10 +684,35 @@ export function renderConfigView(container, state) {
       return;
     }
 
-    const secObj = await createPasswordCredentials(newPass);
     const latest = store.getSnapshot().settings;
+    const secObj = await createPasswordCredentials(newPass, latest.security);
     await store.saveSettings({ ...latest, security: secObj });
     e.target.reset();
-    showToast('Contraseña actualizada correctamente');
+    showToast('Contraseña Admin actualizada correctamente');
+  });
+
+  container.querySelector('#form-campo-pin')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pin = container.querySelector('#sec-campo-pin')?.value || '';
+    if (pin.length < 4) {
+      showToast('El PIN de Campo debe tener al menos 4 caracteres.', 'warning');
+      return;
+    }
+    const latest = store.getSnapshot().settings;
+    const secObj = await createCampoPinCredentials(pin, latest.security || getStoredAuth(latest) || {});
+    if (secObj.pinCampoHash === secObj.passwordHash) {
+      showToast('El PIN de Campo debe ser distinto a la contraseña Admin.', 'warning');
+      return;
+    }
+    await store.saveSettings({ ...latest, security: secObj }, { immediate: true });
+    showToast('PIN de Campo activado y sincronizado');
+  });
+
+  container.querySelector('#btn-clear-campo-pin')?.addEventListener('click', async () => {
+    if (!confirm('¿Quitar el PIN de Campo? Solo quedará la contraseña Admin.')) return;
+    const latest = store.getSnapshot().settings;
+    const secObj = clearCampoPin(latest.security || getStoredAuth(latest) || {});
+    await store.saveSettings({ ...latest, security: secObj }, { immediate: true });
+    showToast('PIN de Campo eliminado');
   });
 }

@@ -21,6 +21,16 @@ export function openCreateGalponModal(state, onCreated) {
         <span>Línea / Raza / Ciclo (opcional)</span>
         <input type="text" id="cg-raza" value="Ponedoras Rojas" placeholder="Ej: Ponedoras Rojas - Inicio postura" />
       </label>
+      <div class="form-row-2">
+        <label class="field">
+          <span>Fecha ingreso lote (opc.)</span>
+          <input type="date" id="cg-fecha-ingreso" value="" />
+        </label>
+        <label class="field">
+          <span>Edad inicial (semanas)</span>
+          <input type="number" id="cg-semanas-ini" min="0" step="0.5" inputmode="decimal" value="0" />
+        </label>
+      </div>
       <button type="submit" class="btn btn-primary btn-lg btn-block">✅ Crear Galpón</button>
     </form>
   `, (sheet) => {
@@ -30,12 +40,15 @@ export function openCreateGalponModal(state, onCreated) {
       const nombre = sheet.querySelector('#cg-nombre').value.trim() || `Galpón ${nextNum}`;
       const aves = Math.max(0, Math.round(Number(sheet.querySelector('#cg-aves').value) || 0));
       const raza = sheet.querySelector('#cg-raza').value.trim();
+      const fechaIngreso = sheet.querySelector('#cg-fecha-ingreso').value || '';
+      const semanasIniciales = Math.max(0, Number(sheet.querySelector('#cg-semanas-ini').value) || 0);
       const nuevo = {
         id: generateId('galp'),
         nombre,
         aves,
         avesIniciales: aves,
-        raza
+        raza,
+        ...(fechaIngreso ? { fechaIngreso, semanasIniciales } : {})
       };
       await store.saveSettings({
         ...settings,
@@ -74,6 +87,16 @@ export function openEditGalponModal(state, galponId) {
         <span>Línea / Raza / Ciclo</span>
         <input type="text" id="eg-raza" value="${escapeHtml(target.raza || '')}" />
       </label>
+      <div class="form-row-2">
+        <label class="field">
+          <span>Fecha ingreso lote (opc.)</span>
+          <input type="date" id="eg-fecha-ingreso" value="${escapeHtml(target.fechaIngreso || '')}" />
+        </label>
+        <label class="field">
+          <span>Edad inicial (semanas)</span>
+          <input type="number" id="eg-semanas-ini" min="0" step="0.5" inputmode="decimal" value="${Number(target.semanasIniciales) || 0}" />
+        </label>
+      </div>
       <button type="submit" class="btn btn-primary btn-lg btn-block">💾 Guardar Cambios</button>
       ${galpones.length > 1 ? `
         <button type="button" id="btn-del-galpon-modal" class="btn btn-ghost-danger btn-block mt-xs">
@@ -87,11 +110,13 @@ export function openEditGalponModal(state, galponId) {
       const nombre = sheet.querySelector('#eg-nombre').value.trim() || target.nombre;
       const activas = Math.max(0, Math.round(Number(sheet.querySelector('#eg-aves').value) || 0));
       const raza = sheet.querySelector('#eg-raza').value.trim();
+      const fechaIngreso = sheet.querySelector('#eg-fecha-ingreso').value || '';
+      const semanasIniciales = Math.max(0, Number(sheet.querySelector('#eg-semanas-ini').value) || 0);
       const muertas = getGalponMortalities(target.id, mortalities);
 
       const updatedGalpones = galpones.map((g) =>
         g.id === target.id
-          ? { ...g, nombre, aves: activas, avesIniciales: activas + muertas, raza }
+          ? { ...g, nombre, aves: activas, avesIniciales: activas + muertas, raza, fechaIngreso, semanasIniciales }
           : g
       );
       await store.saveSettings({ ...settings, galpones: updatedGalpones });
@@ -210,6 +235,107 @@ export function openMortalityModal(state, defaultGalponId) {
       const remaining = Math.max(0, stBefore.avesActivas - cantidad);
       closeModal();
       showToast(`Mortalidad registrada (-${cantidad} ave(s)). Quedan ${remaining} activas en ${g.nombre}.`);
+    });
+  });
+}
+
+export function openSanidadModal(state, defaultGalponId = null) {
+  const { settings } = state;
+  const galpones = settings.galpones || [];
+  const selectedId = galpones.some((g) => g.id === defaultGalponId) ? defaultGalponId : galpones[0]?.id;
+  const tipos = ['Vacuna', 'Vitamina', 'Desparasitación', 'Tratamiento', 'Otro'];
+
+  openModal('💉 Registrar Sanidad / Vacunación', `
+    <form id="modal-sanidad-form" class="modal-form">
+      <div class="form-row-2">
+        <label class="field">
+          <span>Fecha *</span>
+          <input type="date" id="san-fecha" value="${getTodayISO()}" required />
+        </label>
+        <label class="field">
+          <span>Galpón *</span>
+          <select id="san-galpon" required>
+            ${galpones.map((g) => `<option value="${escapeHtml(g.id)}" ${g.id === selectedId ? 'selected' : ''}>${escapeHtml(g.nombre)}</option>`).join('')}
+          </select>
+        </label>
+      </div>
+      <div class="form-row-2">
+        <label class="field">
+          <span>Tipo *</span>
+          <select id="san-tipo">
+            ${tipos.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('')}
+          </select>
+        </label>
+        <label class="field">
+          <span>Producto *</span>
+          <input type="text" id="san-producto" placeholder="Ej: Newcastle, Complejo B" required />
+        </label>
+      </div>
+      <div class="form-row-2">
+        <label class="field">
+          <span>Dosis (opcional)</span>
+          <input type="text" id="san-dosis" placeholder="Ej: 1 ml/litro" />
+        </label>
+        <label class="field">
+          <span>Costo USD (opcional)</span>
+          <input type="number" id="san-costo" min="0" step="0.01" inputmode="decimal" value="0" />
+        </label>
+      </div>
+      <label class="field">
+        <span>Próxima dosis / Recordatorio (opcional)</span>
+        <input type="date" id="san-proxima" />
+      </label>
+      <label class="field">
+        <span>Notas (opcional)</span>
+        <input type="text" id="san-notas" placeholder="Observaciones del lote" />
+      </label>
+      <label class="small" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+        <input type="checkbox" id="san-add-expense" checked />
+        <span>Si hay costo (&gt;$0), registrarlo también en Gastos</span>
+      </label>
+      <button type="submit" class="btn btn-primary btn-lg btn-block">💾 Guardar Registro Sanitario</button>
+    </form>
+  `, (sheet) => {
+    sheet.querySelector('#modal-sanidad-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const galponId = sheet.querySelector('#san-galpon').value;
+      const g = galpones.find((x) => x.id === galponId) || galpones[0];
+      const fecha = sheet.querySelector('#san-fecha').value || getTodayISO();
+      const tipo = sheet.querySelector('#san-tipo').value;
+      const producto = sheet.querySelector('#san-producto').value.trim();
+      const dosis = sheet.querySelector('#san-dosis').value.trim();
+      const costo = Math.max(0, Math.round((Number(sheet.querySelector('#san-costo').value) || 0) * 100) / 100);
+      const proximaFecha = sheet.querySelector('#san-proxima').value || '';
+      const notas = sheet.querySelector('#san-notas').value.trim();
+      const addExp = Boolean(sheet.querySelector('#san-add-expense')?.checked);
+
+      await store.addSanidadLog({
+        fecha,
+        galponId: g?.id || '',
+        galponNombre: g?.nombre || 'Galpón',
+        tipo,
+        producto,
+        dosis,
+        costo,
+        proximaFecha,
+        notas,
+        completada: false
+      });
+
+      if (addExp && costo > 0) {
+        await store.addExpense({
+          fecha,
+          categoria: 'Otros',
+          descripcion: `${tipo}: ${producto}${g?.nombre ? ` (${g.nombre})` : ''}`,
+          cantidad: 1,
+          costoUnitario: costo,
+          total: costo,
+          estadoPago: 'Pagado',
+          notas
+        });
+      }
+      closeModal();
+      showToast(`Sanidad registrada: ${tipo} — ${producto}`);
     });
   });
 }

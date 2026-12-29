@@ -1,6 +1,6 @@
-import { store, getSalePaymentSummary } from './store.js';
+import { store, getSalePaymentSummary, PAYMENT_METHODS } from './store.js';
 import { FARM_ID } from './firebase-config.js';
-import { formatShortDateES, getTodayISO } from './calculations.js';
+import { formatShortDateES, getTodayISO, getSanidadAlerts, getDebtAgingInfo } from './calculations.js';
 import {
   escapeHtml,
   formatMoney,
@@ -15,6 +15,31 @@ import {
 const SEEN_NOTIF_KEY = 'avicola_costa_seen_notif_v1';
 let initializedSnapshot = false;
 const alertedIds = new Set();
+
+function showSystemNotification(title, body, tag = 'avicola-alert') {
+  try {
+    if (typeof window === 'undefined' || !('Notification' in window) || Notification.permission !== 'granted') {
+      return;
+    }
+    const opts = {
+      body,
+      tag,
+      icon: './assets/icons/icon-192.png',
+      badge: './assets/icons/icon-192.png'
+    };
+    if ('serviceWorker' in navigator && navigator.serviceWorker.ready) {
+      navigator.serviceWorker.ready
+        .then((reg) => reg.showNotification(title, opts))
+        .catch(() => {
+          try { new Notification(title, opts); } catch { /* ignore */ }
+        });
+    } else {
+      new Notification(title, opts);
+    }
+  } catch {
+    // ignore
+  }
+}
 
 function loadSeenIds() {
   try {
@@ -63,10 +88,19 @@ export function getPendingNotifications(state) {
   const pendingPayments = (state?.paymentReports || [])
     .filter((p) => p.estado === 'Pendiente')
     .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  const todayISO = getTodayISO();
+  const sanidadAlerts = getSanidadAlerts(state?.sanidadLogs || [], todayISO);
+  const overdueSales = (state?.sales || []).filter((s) => {
+    const p = getSalePaymentSummary(s);
+    if (p.isPaid) return false;
+    return getDebtAgingInfo(s, todayISO).isOverdue;
+  });
   return {
     newOrders,
     pendingPayments,
-    totalCount: newOrders.length + pendingPayments.length
+    sanidadAlerts,
+    overdueSales,
+    totalCount: newOrders.length + pendingPayments.length + sanidadAlerts.filter((a) => a.diasRestantes <= 0).length
   };
 }
 
@@ -102,11 +136,15 @@ export function checkAndNotifyNewIncoming(state) {
   if (freshPayment) {
     playSoftNotificationChime();
     const refTxt = freshPayment.referenciaPago ? ` · Ref: ${freshPayment.referenciaPago}` : '';
-    showToast(`💳 ¡Llegó un pago de ${freshPayment.clienteNombre}! $${Number(freshPayment.montoUsd || 0).toFixed(2)}${refTxt}`, 'success');
+    const msg = `💳 ¡Llegó un pago de ${freshPayment.clienteNombre}! $${Number(freshPayment.montoUsd || 0).toFixed(2)}${refTxt}`;
+    showToast(msg, 'success');
+    showSystemNotification('Nuevo pago reportado', msg, `pay-${freshPayment.id}`);
   } else if (freshOrder) {
     playSoftNotificationChime();
     const refTxt = freshOrder.referenciaPago ? ` · Ref: ${freshOrder.referenciaPago}` : '';
-    showToast(`🛍️ ¡Nuevo pedido de ${freshOrder.clienteNombre}! $${Number(freshOrder.totalVenta || 0).toFixed(2)}${refTxt}`, 'warning');
+    const msg = `🛍️ ¡Nuevo pedido de ${freshOrder.clienteNombre}! $${Number(freshOrder.totalVenta || 0).toFixed(2)}${refTxt}`;
+    showToast(msg, 'warning');
+    showSystemNotification('Nuevo pedido recibido', msg, `ord-${freshOrder.id}`);
   }
 }
 
@@ -314,14 +352,21 @@ export function openConfirmPaymentReportModal(report, state) {
 
       <div class="form-row-2">
         <label class="field">
+          <span>Método de pago</span>
+          <select id="mcr-metodo">
+            ${PAYMENT_METHODS.map((m) => `<option value="${escapeHtml(m)}" ${m === 'Pago Móvil' ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
+          </select>
+        </label>
+        <label class="field">
           <span>Referencia</span>
           <input type="text" id="mcr-ref" maxlength="60" value="${escapeHtml(report.referenciaPago || '')}" placeholder="Ej: 00458912" />
         </label>
-        <label class="field">
-          <span>Nota (opcional)</span>
-          <input type="text" id="mcr-notas" maxlength="200" value="${escapeHtml(report.notas || '')}" placeholder="Ej: Verificado en banco" />
-        </label>
       </div>
+
+      <label class="field">
+        <span>Nota (opcional)</span>
+        <input type="text" id="mcr-notas" maxlength="200" value="${escapeHtml(report.notas || '')}" placeholder="Ej: Verificado en banco" />
+      </label>
 
       <button type="submit" class="btn btn-pay btn-lg btn-block" id="mcr-submit-btn">
         ${initRem > 0.009 ? `✅ Aprobar Abono (${formatMoney(defaultMonto, settings)})` : `✅ Aprobar Pago Total (${formatMoney(defaultMonto, settings)})`}
@@ -364,6 +409,7 @@ export function openConfirmPaymentReportModal(report, state) {
       const montoUsd = Math.round((Number(montoInp?.value) || 0) * 100) / 100;
       const tasaCobro = Number(tasaInp?.value) || defaultRate;
       const fechaCobro = sheet.querySelector('#mcr-fecha')?.value || payDateDefault;
+      const metodoPago = sheet.querySelector('#mcr-metodo')?.value || 'Pago Móvil';
       const referenciaPago = sheet.querySelector('#mcr-ref')?.value || '';
       const notasPago = sheet.querySelector('#mcr-notas')?.value || '';
       if (montoUsd <= 0) {
@@ -379,6 +425,7 @@ export function openConfirmPaymentReportModal(report, state) {
           fechaCobro,
           tasaCobro,
           montoUsd,
+          metodoPago,
           referenciaPago,
           notasPago
         });
@@ -420,19 +467,57 @@ export function openConfirmPaymentReportModal(report, state) {
 
 function buildNotificationsBody(state) {
   const { settings } = state;
-  const { newOrders, pendingPayments, totalCount } = getPendingNotifications(state);
+  const { newOrders, pendingPayments, sanidadAlerts = [], overdueSales = [], totalCount } = getPendingNotifications(state);
+  const canAskPush = typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default';
 
-  if (totalCount === 0) {
+  const notifOptInHtml = canAskPush ? `
+    <div class="sync-info-box" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <span class="small">🔔 Activa avisos del teléfono para enterarte al instante de nuevos pedidos o pagos.</span>
+      <button type="button" class="btn btn-secondary btn-xs" id="btn-enable-os-notif">Activar avisos</button>
+    </div>
+  ` : '';
+
+  const extraAlertsHtml = `
+    ${sanidadAlerts.length > 0 ? `
+      <div>
+        <h4 style="margin:0 0 8px;">💉 Alertas de Sanidad (${sanidadAlerts.length})</h4>
+        <div class="list-stack">
+          ${sanidadAlerts.map((a) => `
+            <div class="order-card" style="border-left:4px solid ${a.isOverdue ? 'var(--red, #DC2626)' : 'var(--amber)'};">
+              <div class="client-top">
+                <div>
+                  <strong>${escapeHtml(a.tipo)}: ${escapeHtml(a.producto || a.tipo)}</strong>
+                  <div class="small muted">${escapeHtml(a.galponNombre || 'Galpón')} · Próx. ${formatShortDateES(a.proximaFecha)}</div>
+                </div>
+                <span class="badge ${a.isOverdue ? 'badge-red' : 'badge-amber'}">${escapeHtml(a.statusLabel)}</span>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    ` : ''}
+    ${overdueSales.length > 0 ? `
+      <div class="sync-info-box" style="background:#FEF3C7;border-color:#FCD34D;">
+        <div class="small"><strong>⏳ Cobranza:</strong> tienes <strong>${overdueSales.length} venta(s)</strong> pendiente(s) con más de 7 días.</div>
+      </div>
+    ` : ''}
+  `;
+
+  if (totalCount === 0 && sanidadAlerts.length === 0 && overdueSales.length === 0) {
     return `
-      <div class="empty-state">
-        ✅ No tienes notificaciones pendientes.<br>
-        <span class="small muted">Cuando un cliente envíe un pedido o reporte un pago desde el link, aparecerá aquí.</span>
+      <div class="list-stack">
+        ${notifOptInHtml}
+        <div class="empty-state">
+          ✅ No tienes notificaciones pendientes.<br>
+          <span class="small muted">Cuando un cliente envíe un pedido o reporte un pago desde el link, aparecerá aquí.</span>
+        </div>
       </div>
     `;
   }
 
   return `
     <div id="notif-modal-container" class="list-stack">
+      ${notifOptInHtml}
       ${pendingPayments.length > 0 ? `
         <div>
           <h4 style="margin:0 0 8px;">💳 Pagos reportados por clientes (${pendingPayments.length})</h4>
@@ -498,6 +583,7 @@ function buildNotificationsBody(state) {
           <button type="button" class="btn btn-primary btn-block mt-sm" id="btn-notif-go-ventas">🚚 Ir a Ventas para Despachar</button>
         </div>
       ` : ''}
+      ${extraAlertsHtml}
     </div>
   `;
 }
@@ -510,6 +596,20 @@ export function openNotificationsModal(state, { onGoVentas } = {}) {
   saveSeenIds(seen);
 
   openModal(`🔔 Notificaciones (${totalCount})`, buildNotificationsBody(state), (sheet) => {
+    sheet.querySelector('#btn-enable-os-notif')?.addEventListener('click', async () => {
+      try {
+        const perm = await Notification.requestPermission();
+        if (perm === 'granted') {
+          showToast('¡Avisos del teléfono activados!');
+          sheet.querySelector('#btn-enable-os-notif').closest('.sync-info-box')?.remove();
+        } else {
+          showToast('Permiso de notificaciones no otorgado.', 'warning');
+        }
+      } catch {
+        showToast('Este navegador no permite notificaciones.', 'warning');
+      }
+    });
+
     sheet.querySelectorAll('[data-notif-view-proof]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const snap = store.getSnapshot();

@@ -310,6 +310,7 @@ export function renderProduccionView(container, state, uiState) {
       <div class="list-stack mb-sm">
         ${galpones.map((g) => {
           const pctMort = g.avesIniciales > 0 ? (g.muertas / g.avesIniciales) * 100 : 0;
+          const age = getFlockAgeInfo(g, todayISO);
           return `
             <div class="list-item">
               <div class="list-item-main">
@@ -317,9 +318,10 @@ export function renderProduccionView(container, state, uiState) {
                   <strong>${escapeHtml(g.nombre)}</strong>
                   <span class="badge badge-green">${g.avesActivas} activas</span>
                   ${g.muertas > 0 ? `<span class="badge badge-red">-${g.muertas} bajas (${pctMort.toFixed(1)}%)</span>` : ''}
+                  ${age ? `<span class="badge ${age.badgeClass}">${age.semanas} sem. · ${escapeHtml(age.fase)}</span>` : ''}
                 </div>
                 <div class="list-sub">
-                  Inicio/Base: ${g.avesIniciales} aves${g.raza ? ` · ${escapeHtml(g.raza)}` : ''}
+                  Inicio/Base: ${g.avesIniciales} aves${g.raza ? ` · ${escapeHtml(g.raza)}` : ''}${age ? ` · Ingreso: ${formatShortDateES(age.fechaIngreso)}` : ''}
                 </div>
               </div>
               <button type="button" class="btn btn-secondary btn-sm" data-edit-galpon="${escapeHtml(g.id)}">✏️ Editar</button>
@@ -347,6 +349,54 @@ export function renderProduccionView(container, state, uiState) {
           `).join('')}
         </div>
       ` : '<p class="muted small">Sin bajas registradas. Si muere alguna gallina, regístrala arriba para mantener exacto el % de postura.</p>'}
+    </section>
+
+    <section class="card">
+      ${(() => {
+        const sanidadLogs = [...(state.sanidadLogs || [])].sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || '')));
+        const sanAlerts = getSanidadAlerts(sanidadLogs, todayISO);
+        return `
+          <div class="card-head">
+            <div>
+              <h3>💉 Calendario de Sanidad y Vacunación</h3>
+              <p class="muted small">Vacunas, vitaminas y desparasitación${sanAlerts.length > 0 ? ` · <strong class="text-red">${sanAlerts.length} pendiente(s)</strong>` : ''}</p>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-card-add-sanidad">+ Registrar</button>
+          </div>
+          ${sanAlerts.length > 0 ? `
+            <div class="alert-strip mb-xs">
+              ${sanAlerts.slice(0, 3).map((a) => `
+                <div><strong>${escapeHtml(a.statusLabel)}:</strong> ${escapeHtml(a.tipo)} — ${escapeHtml(a.producto || '')} (${escapeHtml(a.galponNombre || 'Galpón')})</div>
+              `).join('')}
+            </div>
+          ` : ''}
+          ${sanidadLogs.length === 0 ? `
+            <p class="muted small">Aún no hay registros sanitarios. Lleva control de vacunas, vitaminas y fechas de refuerzo por galpón.</p>
+          ` : `
+            <div class="list-stack">
+              ${sanidadLogs.slice(0, 10).map((s) => `
+                <div class="list-item">
+                  <div class="list-item-main">
+                    <div class="list-title">
+                      <span class="badge badge-neutral">${escapeHtml(s.tipo)}</span>
+                      <strong>${escapeHtml(s.producto || s.tipo)}</strong>
+                      ${s.proximaFecha && !s.completada ? `<span class="badge ${s.proximaFecha < todayISO ? 'badge-red' : 'badge-amber'}">Próx: ${formatShortDateES(s.proximaFecha)}</span>` : ''}
+                      ${s.completada ? `<span class="badge badge-green">✓ Hecho</span>` : ''}
+                    </div>
+                    <div class="list-sub">
+                      ${formatShortDateES(s.fecha)} · ${escapeHtml(s.galponNombre || 'Galpón')}${s.dosis ? ` · ${escapeHtml(s.dosis)}` : ''}${Number(s.costo) > 0 ? ` · ${formatMoney(s.costo, settings)}` : ''}${s.notas ? ` · ${escapeHtml(s.notas)}` : ''}
+                    </div>
+                  </div>
+                  <div class="inline-mini-actions">
+                    ${s.proximaFecha && !s.completada ? `<button type="button" class="btn btn-secondary btn-xs" data-done-sanidad="${escapeHtml(s.id)}" title="Marcar recordatorio completado">✓</button>` : ''}
+                    <button type="button" class="btn btn-ghost-danger btn-xs" data-del-sanidad="${escapeHtml(s.id)}" title="Eliminar">🗑️</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          `}
+        `;
+      })()}
     </section>
 
     <section class="card">
@@ -1120,6 +1170,26 @@ export function renderInsumosView(container, state, uiState) {
           </div>
         `}
 
+        <div class="form-row-2">
+          <label class="field">
+            <span>Estado del pago</span>
+            <select id="exp-estado-pago">
+              <option value="Pagado" ${(uiState.expEstadoPago || 'Pagado') === 'Pagado' ? 'selected' : ''}>✅ Pagado</option>
+              <option value="Pendiente" ${uiState.expEstadoPago === 'Pendiente' ? 'selected' : ''}>⏳ Por pagar (A crédito)</option>
+            </select>
+          </label>
+          <label class="field" id="exp-metodo-wrap" ${uiState.expEstadoPago === 'Pendiente' ? 'hidden' : ''}>
+            <span>Método de pago</span>
+            <select id="exp-metodo-pago">
+              ${PAYMENT_METHODS.map((m) => `<option value="${escapeHtml(m)}" ${(uiState.expMetodoPago || 'Pago Móvil') === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
+            </select>
+          </label>
+          <label class="field" id="exp-vence-wrap" ${uiState.expEstadoPago === 'Pendiente' ? '' : 'hidden'}>
+            <span>Fecha vencimiento (opc.)</span>
+            <input type="date" id="exp-vencimiento" value="${escapeHtml(uiState.expVencimiento || '')}" />
+          </label>
+        </div>
+
         <button type="submit" class="btn btn-primary btn-lg btn-block">
           ${editingExp ? '💾 Guardar Cambios y Recalcular Stock' : '💾 Guardar Gasto / Insumo'}
         </button>
@@ -1189,6 +1259,7 @@ export function renderInsumosView(container, state, uiState) {
         <div class="list-stack">
           ${sortedExpenses.slice(0, 25).map((e) => {
             const eRate = getExpenseRateInfo(e, state);
+            const isPend = e.estadoPago === 'Pendiente';
             return `
             <div class="list-item">
               <div class="list-item-main">
@@ -1196,6 +1267,7 @@ export function renderInsumosView(container, state, uiState) {
                   <span class="badge badge-neutral">${escapeHtml(e.categoria)}</span>
                   <strong>${formatShortDateES(e.fecha)}</strong>
                   <span class="text-red"><strong>${formatMoney(e.total, settings)}</strong></span>
+                  ${isPend ? `<span class="badge badge-amber">⏳ Por pagar${e.fechaVencimiento ? ` · Vence ${formatShortDateES(e.fechaVencimiento)}` : ''}</span>` : (e.metodoPago ? `<span class="badge badge-neutral">${escapeHtml(e.metodoPago)}</span>` : '')}
                 </div>
                 <div class="list-sub">
                   ${escapeHtml(e.descripcion || e.categoria)}
@@ -1210,6 +1282,7 @@ export function renderInsumosView(container, state, uiState) {
                 ` : ''}
               </div>
               <div class="inline-mini-actions">
+                ${isPend ? `<button type="button" class="btn btn-pay btn-sm" data-pay-exp="${escapeHtml(e.id)}" title="Marcar pagado">💰 Pagar</button>` : ''}
                 <button type="button" class="btn btn-secondary btn-sm" data-edit-exp="${escapeHtml(e.id)}" title="Editar compra o gasto">✏️ Editar</button>
                 <button type="button" class="btn btn-ghost-danger btn-sm" data-del-exp="${escapeHtml(e.id)}" title="Eliminar gasto">🗑️</button>
               </div>
@@ -1418,6 +1491,16 @@ export function renderInsumosView(container, state, uiState) {
     }
   });
 
+  const estPagoSel = container.querySelector('#exp-estado-pago');
+  estPagoSel?.addEventListener('change', () => {
+    uiState.expEstadoPago = estPagoSel.value;
+    const isPend = estPagoSel.value === 'Pendiente';
+    const metWrap = container.querySelector('#exp-metodo-wrap');
+    const venWrap = container.querySelector('#exp-vence-wrap');
+    if (metWrap) metWrap.hidden = isPend;
+    if (venWrap) venWrap.hidden = !isPend;
+  });
+
   container.querySelector('#form-expense')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const total = Number(totalEl?.value) || 0;
@@ -1428,6 +1511,9 @@ export function renderInsumosView(container, state, uiState) {
     const cantidad = cantEl ? (Number(cantEl.value) || 1) : 1;
     const costoUnitario = unitEl ? (Number(unitEl.value) || 0) : total;
     const descripcion = (container.querySelector('#exp-desc')?.value || '').trim();
+    const estadoPago = container.querySelector('#exp-estado-pago')?.value === 'Pendiente' ? 'Pendiente' : 'Pagado';
+    const metodoPago = estadoPago === 'Pagado' ? (container.querySelector('#exp-metodo-pago')?.value || 'Pago Móvil') : '';
+    const fechaVencimiento = estadoPago === 'Pendiente' ? (container.querySelector('#exp-vencimiento')?.value || '') : '';
     const payload = {
       fecha: container.querySelector('#exp-fecha').value || getTodayISO(),
       categoria: cat,
@@ -1435,6 +1521,9 @@ export function renderInsumosView(container, state, uiState) {
       cantidad,
       costoUnitario,
       total,
+      estadoPago,
+      metodoPago,
+      fechaVencimiento,
       diasCobertura: cat === 'Mano de obra' ? (Number(uiState.expDiasCobertura) || 7) : null
     };
 
@@ -1446,6 +1535,8 @@ export function renderInsumosView(container, state, uiState) {
     }
 
     resetExpenseFormState(uiState, settings);
+    uiState.expEstadoPago = 'Pagado';
+    uiState.expVencimiento = '';
     if (cat === 'Alimento' || cat === 'Separadores') {
       const updatedBe = calculateBreakEven(store.getSnapshot());
       if (updatedBe.alertasMargen.length > 0) {
@@ -1459,7 +1550,48 @@ export function renderInsumosView(container, state, uiState) {
     }
     showToast(wasEdit
       ? `Compra/gasto actualizado (${cat}: ${formatMoney(total, settings)})`
-      : `Gasto guardado: ${cat} (${formatMoney(total, settings)})`);
+      : `Gasto guardado: ${cat} (${formatMoney(total, settings)}${estadoPago === 'Pendiente' ? ' · Por pagar' : ''})`);
+  });
+
+  container.querySelectorAll('[data-pay-exp]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = store.getSnapshot().expenses.find((x) => x.id === btn.dataset.payExp);
+      if (!target) return;
+      openModal(`Pagar: ${target.descripcion || target.categoria}`, `
+        <form id="modal-pay-exp-form" class="modal-form">
+          <div class="sync-info-box">
+            <div><strong>${escapeHtml(target.descripcion || target.categoria)}</strong></div>
+            <div class="small">Monto a pagar: <strong class="text-red">${formatMoney(target.total, settings)}</strong></div>
+          </div>
+          <label class="field">
+            <span>Fecha de pago</span>
+            <input type="date" id="mpe-fecha" value="${getTodayISO()}" required />
+          </label>
+          <label class="field">
+            <span>Método de pago</span>
+            <select id="mpe-metodo">
+              ${PAYMENT_METHODS.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join('')}
+            </select>
+          </label>
+          <label class="field">
+            <span>Referencia (opcional)</span>
+            <input type="text" id="mpe-ref" placeholder="Ej: 00123456" />
+          </label>
+          <button type="submit" class="btn btn-pay btn-lg btn-block">✅ Confirmar Pago</button>
+        </form>
+      `, (sheet) => {
+        sheet.querySelector('#modal-pay-exp-form')?.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          await store.markExpensePaid(target.id, {
+            fechaPago: sheet.querySelector('#mpe-fecha').value || getTodayISO(),
+            metodoPago: sheet.querySelector('#mpe-metodo').value || 'Pago Móvil',
+            referenciaPago: sheet.querySelector('#mpe-ref').value.trim()
+          });
+          closeModal();
+          showToast('Cuenta por pagar marcada como pagada');
+        });
+      });
+    });
   });
 
   container.querySelectorAll('[data-edit-exp]').forEach((btn) => {
@@ -1473,6 +1605,9 @@ export function renderInsumosView(container, state, uiState) {
       uiState.expCantidad = Number(target.cantidad) || 1;
       uiState.expUnitario = Number(target.costoUnitario) || Number(target.total) || 0;
       uiState.expTotal = Number(target.total) || 0;
+      uiState.expEstadoPago = target.estadoPago === 'Pendiente' ? 'Pendiente' : 'Pagado';
+      uiState.expMetodoPago = target.metodoPago || 'Pago Móvil';
+      uiState.expVencimiento = target.fechaVencimiento || '';
       uiState.expDiasCobertura = Number(target.diasCobertura) || ((Number(target.total) || 0) < 100 ? 7 : 30);
       renderInsumosView(container, store.getSnapshot(), uiState);
       container.querySelector('#exp-form-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });

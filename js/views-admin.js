@@ -1,4 +1,4 @@
-import { store, EGG_TYPES } from './store.js';
+import { store, EGG_TYPES, PAYMENT_METHODS } from './store.js';
 import { FARM_ID } from './firebase-config.js';
 import {
   calculateInventory,
@@ -8,6 +8,10 @@ import {
   calculateCashFlow,
   calculateBreakEven,
   calculateRateLinesReport,
+  calculateCajaSummary,
+  getDebtAgingInfo,
+  getDebtorAgingSummary,
+  getAgingSummaryBuckets,
   getSaleRateInfo,
   getSalePaymentSummary,
   getSaleItems,
@@ -37,6 +41,7 @@ import {
   openConfirmPaymentReportModal,
   openRemainingBalanceShareModal
 } from './notifications-ui.js';
+import { openSaleReceiptModal, openClientStatementModal } from './receipts.js';
 
 function normalizeWhatsAppPhone(phone) {
   const digits = String(phone || '').replace(/\D/g, '');
@@ -300,16 +305,23 @@ function openCollectPaymentModal(sale, state) {
 
       <div class="form-row-2">
         <label class="field">
+          <span>Método de pago</span>
+          <select id="mc-pay-metodo">
+            ${PAYMENT_METHODS.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join('')}
+          </select>
+        </label>
+        <label class="field">
           <span>N° de referencia (opcional)</span>
           <input type="text" id="mc-pay-ref" maxlength="60" value="" placeholder="Ej: 00458912" />
         </label>
-        <div class="field">
-          <span>Comprobante (opcional)</span>
-          <label class="btn btn-secondary btn-block btn-file" style="min-height:46px;justify-content:center;">
-            <span id="mc-pay-photo-lbl">📷 Subir foto</span>
-            <input type="file" id="mc-pay-photo" accept="image/*" hidden />
-          </label>
-        </div>
+      </div>
+
+      <div class="field">
+        <span>Comprobante (opcional)</span>
+        <label class="btn btn-secondary btn-block btn-file" style="min-height:46px;justify-content:center;">
+          <span id="mc-pay-photo-lbl">📷 Subir foto</span>
+          <input type="file" id="mc-pay-photo" accept="image/*" hidden />
+        </label>
       </div>
 
       <div id="mc-pay-preview-box" style="display:none;">
@@ -382,6 +394,7 @@ function openCollectPaymentModal(sale, state) {
       const montoUsd = Math.round((Number(montoInp?.value) || 0) * 100) / 100;
       const fechaCobro = sheet.querySelector('#mc-pay-fecha')?.value || todayISO;
       const tasaCobro = Number(tasaInp?.value) || defaultRate;
+      const metodoPago = sheet.querySelector('#mc-pay-metodo')?.value || 'Pago Móvil';
       const referenciaPago = sheet.querySelector('#mc-pay-ref')?.value || '';
       const notasPago = sheet.querySelector('#mc-pay-notas')?.value || '';
       if (montoUsd <= 0) {
@@ -396,6 +409,7 @@ function openCollectPaymentModal(sale, state) {
         fechaCobro,
         montoUsd,
         tasaCobro,
+        metodoPago,
         referenciaPago,
         comprobantePago: proofDataUrl,
         notasPago
@@ -708,6 +722,13 @@ export function renderVentasView(container, state, uiState) {
             </div>
           </div>
 
+          <label class="field" id="sale-metodo-wrap" ${uiState.saleEstado === 'Pagado' ? '' : 'hidden'}>
+            <span>Método de pago</span>
+            <select id="sale-metodo-pago">
+              ${PAYMENT_METHODS.map((m) => `<option value="${escapeHtml(m)}" ${(uiState.saleMetodoPago || 'Pago Móvil') === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
+            </select>
+          </label>
+
           <button type="submit" class="btn btn-primary btn-lg btn-block">
             ${uiState.saleEstado === 'Pagado' ? '✅ Registrar Venta Cobrada y Descontar' : '⏳ Registrar Despacho Pendiente de Cobro'}
           </button>
@@ -758,6 +779,7 @@ export function renderVentasView(container, state, uiState) {
             ${filteredSales.slice(0, 40).map((s) => {
               const rInfo = getSaleRateInfo(s, state);
               const pay = getSalePaymentSummary(s);
+              const aging = !pay.isPaid ? getDebtAgingInfo(s, todayISO) : null;
               const rateChangedOnPay = pay.isPaid && rInfo.tasaCobro > 0 && rInfo.tasaVenta > 0 && Math.abs(rInfo.tasaCobro - rInfo.tasaVenta) >= 0.01;
               const badgeClass = pay.isPaid ? 'badge-green' : 'badge-amber';
               const badgeText = pay.isPaid
@@ -769,6 +791,8 @@ export function renderVentasView(container, state, uiState) {
                   <div class="list-title">
                     <strong>${escapeHtml(s.clienteNombre || 'Cliente General')}</strong>
                     <span class="badge ${badgeClass}">${badgeText}</span>
+                    ${aging ? `<span class="badge ${aging.badgeClass}">${escapeHtml(aging.label)}</span>` : ''}
+                    ${pay.isPaid && s.metodoPago ? `<span class="badge badge-neutral">${escapeHtml(s.metodoPago)}</span>` : ''}
                     ${s.referenciaPago ? `<span class="badge badge-neutral">Ref: ${escapeHtml(s.referenciaPago)}</span>` : ''}
                   </div>
                   <div class="list-sub">
@@ -820,6 +844,7 @@ export function renderVentasView(container, state, uiState) {
                     </button>
                     <button type="button" class="btn btn-secondary btn-sm" data-link-sale="${escapeHtml(s.id)}" title="Copiar link de cobro seguro">🔗 Link</button>
                   ` : ''}
+                  <button type="button" class="btn btn-secondary btn-sm" data-receipt-sale="${escapeHtml(s.id)}" title="Imprimir o guardar recibo PDF">🧾 PDF</button>
                   <button type="button" class="btn btn-secondary btn-sm" data-wa-sale="${escapeHtml(s.id)}" title="Enviar nota / cobro por WhatsApp">📲 WA</button>
                   <button type="button" class="btn btn-ghost-danger btn-sm" data-del-sale="${escapeHtml(s.id)}" title="Eliminar venta">🗑️</button>
                 </div>
@@ -843,17 +868,23 @@ export function renderVentasView(container, state, uiState) {
           <p class="empty-state">Aún no has agregado clientes. Toca "+ Nuevo Cliente" para registrar el primero.</p>
         ` : `
           <div class="list-stack">
-            ${clientesConSaldo.map((c) => `
+            ${clientesConSaldo.map((c) => {
+              const aging = c.saldoPendiente > 0 ? getDebtorAgingSummary(c, todayISO) : null;
+              const overLimit = Number(c.limiteCredito) > 0 && c.saldoPendiente > Number(c.limiteCredito);
+              return `
               <div class="client-card">
                 <div class="client-top">
                   <div>
                     <strong class="client-name">${escapeHtml(c.nombre)}</strong>
                     ${c.telefono ? `<div class="small muted">📱 ${escapeHtml(c.telefono)}</div>` : ''}
+                    ${Number(c.limiteCredito) > 0 ? `<div class="small muted">💳 Límite crédito: ${formatMoney(c.limiteCredito, settings)}${Number(c.diasCredito) > 0 ? ` · ${c.diasCredito}d` : ''}</div>` : ''}
                     ${c.notas ? `<div class="small muted">${escapeHtml(c.notas)}</div>` : ''}
                   </div>
                   <div class="text-right">
                     ${c.saldoPendiente > 0 ? `
                       <span class="badge badge-red">Debe ${formatMoney(c.saldoPendiente, settings)}</span>
+                      ${aging ? ` <span class="badge ${aging.badgeClass}">${escapeHtml(aging.label)}</span>` : ''}
+                      ${overLimit ? `<div><span class="badge badge-red">⚠️ Excede límite</span></div>` : ''}
                     ` : `
                       <span class="badge badge-green">Al día</span>
                     `}
@@ -867,6 +898,7 @@ export function renderVentasView(container, state, uiState) {
                   <button type="button" class="btn btn-secondary btn-sm" data-edit-client="${escapeHtml(c.id)}">✏️ Editar</button>
                   <button type="button" class="btn btn-secondary btn-sm" data-wa-catalog-client="${escapeHtml(c.id)}">📲 Catálogo</button>
                   ${c.saldoPendiente > 0 ? `
+                    <button type="button" class="btn btn-secondary btn-sm" data-stmt-client="${escapeHtml(c.id)}">📄 Estado</button>
                     <button type="button" class="btn btn-secondary btn-sm" data-wa-debtor="${escapeHtml(c.id)}">📲 Cobrar WA</button>
                   ` : (c.telefono ? `
                     <a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="https://wa.me/${escapeHtml(normalizeWhatsAppPhone(c.telefono))}">💬 WhatsApp</a>
@@ -875,7 +907,8 @@ export function renderVentasView(container, state, uiState) {
                   ${!c.isAdHoc ? `<button type="button" class="btn btn-ghost-danger btn-sm" data-del-client="${escapeHtml(c.id)}">🗑️</button>` : ''}
                 </div>
               </div>
-            `).join('')}
+              `;
+            }).join('')}
           </div>
         `}
       </section>
@@ -903,6 +936,16 @@ export function renderVentasView(container, state, uiState) {
           <span>Teléfono / WhatsApp</span>
           <input type="tel" id="mc-tel" value="${escapeHtml(existingClient?.telefono || '')}" placeholder="Ej: 04141234567" />
         </label>
+        <div class="form-row-2">
+          <label class="field">
+            <span>Límite crédito USD (0 = sin límite)</span>
+            <input type="number" id="mc-limite" min="0" step="1" inputmode="decimal" value="${Number(existingClient?.limiteCredito) || 0}" />
+          </label>
+          <label class="field">
+            <span>Plazo crédito (días, opc.)</span>
+            <input type="number" id="mc-dias" min="0" step="1" inputmode="numeric" value="${Number(existingClient?.diasCredito) || 0}" />
+          </label>
+        </div>
         <label class="field">
           <span>Dirección o nota (opcional)</span>
           <input type="text" id="mc-notas" value="${escapeHtml(existingClient?.notas || '')}" placeholder="Ej: Entrega los martes y viernes" />
@@ -916,6 +959,8 @@ export function renderVentasView(container, state, uiState) {
         const nombre = sheet.querySelector('#mc-nombre').value.trim();
         if (!nombre) return;
         const telefono = sheet.querySelector('#mc-tel').value.trim();
+        const limiteCredito = Math.max(0, Number(sheet.querySelector('#mc-limite').value) || 0);
+        const diasCredito = Math.max(0, Math.round(Number(sheet.querySelector('#mc-dias').value) || 0));
         const excludeId = existingClient && !existingClient.isAdHoc ? existingClient.id : null;
         const dup = store.findExistingClient({ nombre, telefono, excludeId });
         if (dup) {
@@ -928,6 +973,8 @@ export function renderVentasView(container, state, uiState) {
         const payload = {
           nombre,
           telefono,
+          limiteCredito,
+          diasCredito,
           notas: sheet.querySelector('#mc-notas').value.trim()
         };
         if (excludeId) {
@@ -1590,6 +1637,9 @@ export function renderFinanzasView(container, state, uiState) {
   const cf = calculateCashFlow(state, uiState.finPeriodType, uiState.finAnchorDate);
   const be = calculateBreakEven(state);
   const rateReport = calculateRateLinesReport(state);
+  if (!uiState.cajaPeriod) uiState.cajaPeriod = 'dia';
+  const caja = calculateCajaSummary(state, uiState.cajaPeriod, todayISO);
+  const agingSummary = getAgingSummaryBuckets(state.sales || [], todayISO);
   if (!uiState.rateReportView) uiState.rateReportView = 'fecha'; // 'fecha' | 'tasa'
 
   const maxBar = Math.max(be.peCartonesDia, be.promedioRealCartonesDia, be.hoyCartones, 1);
@@ -1655,6 +1705,7 @@ export function renderFinanzasView(container, state, uiState) {
             M.O.: ${formatMoney(cf.inversionPorCategoria['Mano de obra'], settings)} ·
             Otros: ${formatMoney(cf.inversionPorCategoria.Otros, settings)}
           </small>
+          ${cf.totalPorPagar > 0 ? `<small class="text-amber">Por pagar (crédito): <strong>${formatMoney(cf.totalPorPagar, settings)}</strong></small>` : ''}
           ${uiState.finPeriodType !== 'todo' && cf.totalInvertidoHistorico > cf.totalInvertido ? `
             <small class="muted">
               Histórico total: <strong>${formatMoney(cf.totalInvertidoHistorico, settings)}</strong>
@@ -1671,26 +1722,120 @@ export function renderFinanzasView(container, state, uiState) {
       </div>
     </section>
 
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h3>🧮 Cierre de Caja por Método de Pago</h3>
+          <p class="muted small">${escapeHtml(caja.period.label)} · Cuadra banco vs. efectivo</p>
+        </div>
+        <div class="segmented-pills three-cols" style="min-width:190px;">
+          <button type="button" class="seg-btn ${uiState.cajaPeriod === 'dia' ? 'active' : ''}" data-caja-period="dia"><strong>Hoy</strong></button>
+          <button type="button" class="seg-btn ${uiState.cajaPeriod === 'semana' ? 'active' : ''}" data-caja-period="semana"><strong>Sem.</strong></button>
+          <button type="button" class="seg-btn ${uiState.cajaPeriod === 'mes' ? 'active' : ''}" data-caja-period="mes"><strong>Mes</strong></button>
+        </div>
+      </div>
+      <div class="kpi-strip-2 mb-xs">
+        <div class="kpi-mini kpi-green">
+          <span class="muted small">Entradas − Salidas</span>
+          <strong>${formatMoney(caja.netoUsd, settings)}</strong>
+          <small>Cobrado: ${formatMoney(caja.totalIngresosUsd, settings)} · Pagado: ${formatMoney(caja.totalEgresosUsd, settings)}</small>
+        </div>
+        <div class="kpi-mini">
+          <span class="muted small">Neto en Bs. (hist.)</span>
+          <strong>${formatBsAmount(caja.netoBs)}</strong>
+          <small>${caja.totalPorPagar > 0 ? `Por pagar: ${formatMoney(caja.totalPorPagar, settings)}` : 'Sin deudas a proveedores'}</small>
+        </div>
+      </div>
+      ${caja.byMethod.length === 0 ? `
+        <p class="muted small">Sin movimientos de caja en este corte.</p>
+      ` : `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Método</th>
+                <th class="text-right">Ingresos</th>
+                <th class="text-right">Egresos</th>
+                <th class="text-right">Neto USD</th>
+                <th class="text-right">Neto Bs.</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${caja.byMethod.map((b) => `
+                <tr>
+                  <td><strong>${escapeHtml(b.metodo)}</strong> <small class="muted">(${b.count})</small></td>
+                  <td class="text-right text-green small">${formatMoney(b.ingresosUsd, settings)}</td>
+                  <td class="text-right text-red small">${formatMoney(b.egresosUsd, settings)}</td>
+                  <td class="text-right ${b.netoUsd >= 0 ? 'text-green' : 'text-red'}"><strong>${formatMoney(b.netoUsd, settings)}</strong></td>
+                  <td class="text-right small">${formatBsAmount(b.netoBs)}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      `}
+    </section>
+
     ${cf.deudores.length > 0 ? `
       <section class="card">
         <div class="card-head">
-          <h3>🧾 Lista de Deudores Activos</h3>
+          <h3>🧾 Lista de Deudores Activos (Antigüedad)</h3>
           <span class="badge badge-amber">${formatMoney(cf.totalPorCobrarGlobal, settings)}</span>
         </div>
+        <div class="list-stack mb-sm" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;">
+          ${Object.values(agingSummary.buckets).map((b) => `
+            <div class="sync-info-box" style="margin:0;padding:8px 10px;text-align:center;">
+              <span class="badge ${b.cls}">${escapeHtml(b.label)}</span>
+              <div style="margin-top:4px;"><strong>${formatMoney(b.usd, settings)}</strong></div>
+              <div class="small muted">${b.count} fact.</div>
+            </div>
+          `).join('')}
+        </div>
         <div class="list-stack">
-          ${cf.deudores.map((d) => `
+          ${cf.deudores.map((d) => {
+            const ag = getDebtorAgingSummary(d, todayISO);
+            return `
             <div class="list-item">
               <div class="list-item-main">
                 <div class="list-title">
                   <strong>${escapeHtml(d.nombre)}</strong>
                   <span class="text-red"><strong>${formatMoney(d.saldoPendiente, settings)}</strong></span>
+                  <span class="badge ${ag.badgeClass}">${escapeHtml(ag.label)}</span>
                 </div>
                 <div class="list-sub">${d.pendientesCount} factura(s) pendiente(s)${d.telefono ? ` · 📱 ${escapeHtml(d.telefono)}` : ''}</div>
               </div>
               <div class="inline-mini-actions">
+                <button type="button" class="btn btn-secondary btn-sm" data-stmt-fin-debtor="${escapeHtml(d.id)}" title="Imprimir estado de cuenta PDF">📄 PDF</button>
                 <button type="button" class="btn btn-secondary btn-sm" data-wa-fin-debtor="${escapeHtml(d.id)}" title="Enviar estado de cuenta por WhatsApp">📲 WA</button>
                 <button type="button" class="btn btn-pay btn-sm" data-pay-debtor="${escapeHtml(d.id)}">💰 Cobrar 1ra</button>
               </div>
+            </div>
+            `;
+          }).join('')}
+        </div>
+      </section>
+    ` : ''}
+
+    ${cf.cuentasPorPagar.length > 0 ? `
+      <section class="card">
+        <div class="card-head">
+          <h3>📤 Cuentas por Pagar (Proveedores)</h3>
+          <span class="badge badge-red">${formatMoney(cf.totalPorPagar, settings)}</span>
+        </div>
+        <div class="list-stack">
+          ${cf.cuentasPorPagar.map((e) => `
+            <div class="list-item">
+              <div class="list-item-main">
+                <div class="list-title">
+                  <span class="badge badge-neutral">${escapeHtml(e.categoria)}</span>
+                  <strong>${escapeHtml(e.descripcion || e.categoria)}</strong>
+                  <span class="text-red"><strong>${formatMoney(e.total, settings)}</strong></span>
+                </div>
+                <div class="list-sub">
+                  Fecha: ${formatShortDateES(e.fecha)}${e.fechaVencimiento ? ` · Vence: <strong class="${e.fechaVencimiento < todayISO ? 'text-red' : ''}">${formatShortDateES(e.fechaVencimiento)}</strong>` : ''}
+                </div>
+              </div>
+              <button type="button" class="btn btn-pay btn-sm" data-pay-fin-exp="${escapeHtml(e.id)}">💰 Pagar</button>
             </div>
           `).join('')}
         </div>
@@ -1724,6 +1869,7 @@ export function renderFinanzasView(container, state, uiState) {
                   <td><span class="badge ${m.tipo === 'Ingreso' ? 'badge-green' : 'badge-neutral'}">${escapeHtml(m.categoria)}</span></td>
                   <td class="small">
                     ${escapeHtml(m.detalle)}
+                    ${m.metodoPago ? ` <span class="badge badge-neutral">${escapeHtml(m.metodoPago)}</span>` : ''}
                     ${m.referenciaPago ? ` <span class="badge badge-neutral">Ref: ${escapeHtml(m.referenciaPago)}</span>` : ''}
                   </td>
                   <td class="text-right small">${m.tasa > 0 ? `${formatRate(m.tasa)}${m.exactRate ? '' : ' *'}` : '—'}</td>
@@ -2024,6 +2170,62 @@ export function renderFinanzasView(container, state, uiState) {
     });
   });
 
+  container.querySelectorAll('[data-caja-period]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      uiState.cajaPeriod = btn.dataset.cajaPeriod;
+      renderFinanzasView(container, store.getSnapshot(), uiState);
+    });
+  });
+
+  container.querySelectorAll('[data-stmt-fin-debtor]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const snap = store.getSnapshot();
+      const debtor = cf.deudores.find((d) => d.id === btn.dataset.stmtFinDebtor);
+      if (debtor) openClientStatementModal(debtor, snap);
+    });
+  });
+
+  container.querySelectorAll('[data-pay-fin-exp]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = store.getSnapshot().expenses.find((x) => x.id === btn.dataset.payFinExp);
+      if (!target) return;
+      openModal(`Pagar: ${target.descripcion || target.categoria}`, `
+        <form id="modal-fin-pay-exp-form" class="modal-form">
+          <div class="sync-info-box">
+            <div><strong>${escapeHtml(target.descripcion || target.categoria)}</strong></div>
+            <div class="small">Monto a pagar: <strong class="text-red">${formatMoney(target.total, settings)}</strong></div>
+          </div>
+          <label class="field">
+            <span>Fecha de pago</span>
+            <input type="date" id="mfpe-fecha" value="${getTodayISO()}" required />
+          </label>
+          <label class="field">
+            <span>Método de pago</span>
+            <select id="mfpe-metodo">
+              ${PAYMENT_METHODS.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join('')}
+            </select>
+          </label>
+          <label class="field">
+            <span>Referencia (opcional)</span>
+            <input type="text" id="mfpe-ref" placeholder="Ej: 00123456" />
+          </label>
+          <button type="submit" class="btn btn-pay btn-lg btn-block">✅ Confirmar Pago</button>
+        </form>
+      `, (sheet) => {
+        sheet.querySelector('#modal-fin-pay-exp-form')?.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          await store.markExpensePaid(target.id, {
+            fechaPago: sheet.querySelector('#mfpe-fecha').value || getTodayISO(),
+            metodoPago: sheet.querySelector('#mfpe-metodo').value || 'Pago Móvil',
+            referenciaPago: sheet.querySelector('#mfpe-ref').value.trim()
+          });
+          closeModal();
+          showToast('Cuenta por pagar marcada como pagada');
+        });
+      });
+    });
+  });
+
   container.querySelectorAll('[data-wa-fin-debtor]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const debtor = cf.deudores.find((d) => d.id === btn.dataset.waFinDebtor);
@@ -2095,6 +2297,11 @@ export function renderFinanzasView(container, state, uiState) {
     await store.saveSettings(updated, {
       immediate: true,
       auditSummary: `Actualizó costos fijos y equilibrio (M.O.: $${updated.estructuraCostos.manoObraMensual}, Modo: ${manoObraModo})`
+    });
+    showToast('Estructura de costos guardada y sincronizada');
+  });
+}
+rio (M.O.: $${updated.estructuraCostos.manoObraMensual}, Modo: ${manoObraModo})`
     });
     showToast('Estructura de costos guardada y sincronizada');
   });

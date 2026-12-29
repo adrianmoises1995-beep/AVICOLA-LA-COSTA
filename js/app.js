@@ -6,7 +6,7 @@ import { renderVentasView, renderFinanzasView } from './views-admin.js';
 import { renderEstadisticasView } from './views-stats.js';
 import { renderConfigView } from './views-config.js';
 import { escapeHtml, showToast } from './ui-helpers.js';
-import { syncAuthFromSettings, isSessionUnlocked, getStoredAuth } from './auth.js';
+import { syncAuthFromSettings, isSessionUnlocked, getStoredAuth, isCampoSession } from './auth.js';
 import { renderAuthScreen, lockApp, unlockApp } from './auth-ui.js';
 import {
   getSortedAuditLogs,
@@ -41,7 +41,8 @@ const uiState = {
 if (uiState.role === 'admin') uiState.activeTab = 'ventas';
 
 function getVisibleTabs() {
-  return TABS.filter((t) => t.roles.includes(uiState.role));
+  const effectiveRole = isCampoSession() ? 'campo' : uiState.role;
+  return TABS.filter((t) => t.roles.includes(effectiveRole));
 }
 
 function renderSyncBadge(state) {
@@ -74,18 +75,22 @@ function renderSyncBadge(state) {
 function renderHeaderAndNav(state) {
   const { settings, mortalities = [] } = state;
   const totalAves = getTotalAves(settings, mortalities);
+  const campoLocked = isCampoSession();
 
   const titleEl = document.getElementById('app-farm-name');
   const subtitleEl = document.getElementById('app-farm-sub');
   if (titleEl) titleEl.textContent = settings.nombreGranja || 'Granja Avícola La Costa';
-  if (subtitleEl) subtitleEl.textContent = `${totalAves} aves activas · ${(settings.galpones || []).length} galpón(es)`;
+  if (subtitleEl) subtitleEl.textContent = `${totalAves} aves activas · ${(settings.galpones || []).length} galpón(es)${campoLocked ? ' · Modo Campo' : ''}`;
 
   renderSyncBadge(state);
 
   // Role selector
   document.querySelectorAll('[data-role-btn]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.roleBtn === uiState.role);
+    btn.classList.toggle('active', campoLocked ? btn.dataset.roleBtn === 'campo' : btn.dataset.roleBtn === uiState.role);
+    btn.hidden = campoLocked && btn.dataset.roleBtn !== 'campo';
   });
+  const dashLink = document.querySelector('a.btn-header-dashboard');
+  if (dashLink) dashLink.hidden = campoLocked;
 
   // Live audit bar (latest modification in real time)
   const auditBar = document.getElementById('live-audit-bar');
@@ -228,6 +233,10 @@ function renderApp(state) {
 function setupGlobalEvents() {
   document.querySelectorAll('[data-role-btn]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if (isCampoSession()) {
+        showToast('Sesión limitada a Campo. Ingresa con contraseña Admin para cambiar.', 'warning');
+        return;
+      }
       uiState.role = btn.dataset.roleBtn;
       localStorage.setItem(ROLE_STORAGE_KEY, uiState.role);
       const visible = getVisibleTabs();

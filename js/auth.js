@@ -1,6 +1,7 @@
 const AUTH_LOCAL_KEY = 'avicola_costa_auth_v1';
 const BIO_LOCAL_KEY = 'avicola_costa_bio_v1';
 const SESSION_UNLOCK_KEY = 'avicola_costa_unlocked_v1';
+const SESSION_ROLE_KEY = 'avicola_costa_session_role_v1';
 
 function randomBytes(len = 16) {
   const arr = new Uint8Array(len);
@@ -84,6 +85,8 @@ export function saveLocalAuthOnly(authObj) {
     localStorage.setItem(AUTH_LOCAL_KEY, JSON.stringify({
       passwordSalt: authObj.passwordSalt,
       passwordHash: authObj.passwordHash,
+      pinCampoSalt: authObj.pinCampoSalt || null,
+      pinCampoHash: authObj.pinCampoHash || null,
       updatedAt: authObj.updatedAt || new Date().toISOString()
     }));
   } catch (err) {
@@ -107,12 +110,40 @@ export function forceAdoptRemoteAuth(sec) {
   return true;
 }
 
-export async function createPasswordCredentials(password) {
+export async function createPasswordCredentials(password, existingSec = null) {
   const salt = bytesToHex(randomBytes(16));
   const hash = await hashPassword(password, salt);
   const authObj = {
     passwordSalt: salt,
     passwordHash: hash,
+    pinCampoSalt: existingSec?.pinCampoSalt || null,
+    pinCampoHash: existingSec?.pinCampoHash || null,
+    updatedAt: new Date().toISOString()
+  };
+  saveLocalAuthOnly(authObj);
+  return authObj;
+}
+
+export async function createCampoPinCredentials(pin, currentSec = {}) {
+  const salt = bytesToHex(randomBytes(16));
+  const hash = await hashPassword(pin, salt);
+  const authObj = {
+    passwordSalt: currentSec.passwordSalt || null,
+    passwordHash: currentSec.passwordHash || null,
+    pinCampoSalt: salt,
+    pinCampoHash: hash,
+    updatedAt: new Date().toISOString()
+  };
+  saveLocalAuthOnly(authObj);
+  return authObj;
+}
+
+export function clearCampoPin(currentSec = {}) {
+  const authObj = {
+    passwordSalt: currentSec.passwordSalt || null,
+    passwordHash: currentSec.passwordHash || null,
+    pinCampoSalt: null,
+    pinCampoHash: null,
     updatedAt: new Date().toISOString()
   };
   saveLocalAuthOnly(authObj);
@@ -126,6 +157,42 @@ export async function verifyPassword(password, settings) {
   return candidate === auth.passwordHash;
 }
 
+export async function verifyPasswordWithRole(password, settings) {
+  const auth = getStoredAuth(settings);
+  if (!auth || !auth.passwordHash || !auth.passwordSalt) return null;
+  const adminCandidate = await hashPassword(password, auth.passwordSalt);
+  if (adminCandidate === auth.passwordHash) return 'admin';
+  if (auth.pinCampoHash && auth.pinCampoSalt) {
+    const campoCandidate = await hashPassword(password, auth.pinCampoSalt);
+    if (campoCandidate === auth.pinCampoHash) return 'campo';
+  }
+  return null;
+}
+
+export function getSessionRole() {
+  try {
+    return sessionStorage.getItem(SESSION_ROLE_KEY) === 'campo' ? 'campo' : 'admin';
+  } catch {
+    return 'admin';
+  }
+}
+
+export function setSessionRole(role) {
+  try {
+    if (role === 'campo') {
+      sessionStorage.setItem(SESSION_ROLE_KEY, 'campo');
+    } else {
+      sessionStorage.setItem(SESSION_ROLE_KEY, 'admin');
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function isCampoSession() {
+  return isSessionUnlocked() && getSessionRole() === 'campo';
+}
+
 export function isSessionUnlocked() {
   try {
     return sessionStorage.getItem(SESSION_UNLOCK_KEY) === '1';
@@ -134,12 +201,14 @@ export function isSessionUnlocked() {
   }
 }
 
-export function setSessionUnlocked(unlocked) {
+export function setSessionUnlocked(unlocked, role = null) {
   try {
     if (unlocked) {
       sessionStorage.setItem(SESSION_UNLOCK_KEY, '1');
+      if (role) setSessionRole(role);
     } else {
       sessionStorage.removeItem(SESSION_UNLOCK_KEY);
+      sessionStorage.removeItem(SESSION_ROLE_KEY);
     }
   } catch {
     // ignore

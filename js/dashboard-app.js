@@ -1,7 +1,7 @@
 import { store } from './store.js';
 import { getTotalAves } from './calculations.js';
 import { exportToExcel } from './excel-export.js';
-import { syncAuthFromSettings, isSessionUnlocked, getStoredAuth } from './auth.js';
+import { syncAuthFromSettings, isSessionUnlocked, getStoredAuth, isCampoSession } from './auth.js';
 import { renderAuthScreen, unlockApp } from './auth-ui.js';
 import { showToast } from './ui-helpers.js';
 import {
@@ -61,6 +61,11 @@ function renderDashboardApp(state) {
         renderDashboardApp(store.getSnapshot());
       }, state.syncStatus?.error || '');
     }
+    return;
+  }
+
+  if (isCampoSession()) {
+    window.location.replace('./index.html');
     return;
   }
 

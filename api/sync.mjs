@@ -1,11 +1,76 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { get, put } from '@vercel/blob';
+import { get, list, put } from '@vercel/blob';
 
-const COLLECTIONS = ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'losses', 'orders', 'paymentReports', 'rateHistory', 'auditLogs'];
+const COLLECTIONS = ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'losses', 'sanidadLogs', 'orders', 'paymentReports', 'rateHistory', 'auditLogs'];
 const EGG_TYPES = ['Extra', 'A', 'B', 'C'];
 const MAX_AUDIT_LOGS = 200;
 const MAX_PROOF_DATA_URL_LEN = 450000;
 const TOMBSTONE_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
+
+function getCaracasTodayISO(date = new Date()) {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Caracas',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(date);
+  } catch {
+    const ve = new Date(date.getTime() - 4 * 60 * 60 * 1000);
+    return ve.toISOString().slice(0, 10);
+  }
+}
+
+async function offloadProofDataUrl(rawUrl, farmId) {
+  const val = String(rawUrl || '').trim();
+  if (!val) return '';
+  if (val.startsWith('/api/sync?mode=proof&')) return val;
+  const match = val.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+  if (!match || val.length > MAX_PROOF_DATA_URL_LEN) return val;
+  try {
+    const rawMime = match[1];
+    const mime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+    const buffer = Buffer.from(match[2], 'base64');
+    const proofKey = randomBytes(18).toString('base64url');
+    const proofPath = `proofs/${farmId}/${proofKey}`;
+    await put(proofPath, buffer, {
+      access: 'private',
+      contentType: mime,
+      allowOverwrite: false
+    });
+    return `/api/sync?mode=proof&farm=${encodeURIComponent(farmId)}&k=${proofKey}`;
+  } catch (err) {
+    console.warn('No se pudo separar comprobante en Blob, conservando inline:', err?.message || err);
+    return val;
+  }
+}
+
+async function offloadStateProofs(state, farmId) {
+  if (!state || typeof state !== 'object') return;
+  const cache = new Map();
+  const convert = async (val) => {
+    if (typeof val !== 'string' || !val.startsWith('data:image/')) return val;
+    if (cache.has(val)) return cache.get(val);
+    const out = await offloadProofDataUrl(val, farmId);
+    cache.set(val, out);
+    return out;
+  };
+  for (const col of ['sales', 'orders', 'paymentReports']) {
+    const arr = Array.isArray(state[col]) ? state[col] : [];
+    for (const item of arr) {
+      if (item && typeof item.comprobantePago === 'string' && item.comprobantePago.startsWith('data:image/')) {
+        item.comprobantePago = await convert(item.comprobantePago);
+      }
+      if (col === 'sales' && Array.isArray(item?.abonos)) {
+        for (const ab of item.abonos) {
+          if (ab && typeof ab.comprobantePago === 'string' && ab.comprobantePago.startsWith('data:image/')) {
+            ab.comprobantePago = await convert(ab.comprobantePago);
+          }
+        }
+      }
+    }
+  }
+}
 
 function generatePayToken(byteLen = 18) {
   return randomBytes(byteLen).toString('base64url');
@@ -127,6 +192,7 @@ function formatSaleItemsSummary(sale, cartonesPorCaja = 12) {
 function sanitizeProofDataUrl(raw) {
   const val = String(raw || '').trim();
   if (!val) return '';
+  if (/^\/api\/sync\?mode=proof&farm=[a-zA-Z0-9_-]+&k=[A-Za-z0-9_-]{18,48}$/.test(val)) return val;
   if (!/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(val)) return '';
   if (val.length > MAX_PROOF_DATA_URL_LEN) return '';
   return val;
@@ -233,7 +299,12 @@ function pickNewerSecurity(remoteSec, incomingSec) {
   const iHash = incomingSec?.passwordHash ? incomingSec : null;
   if (!rHash) return iHash || { passwordSalt: null, passwordHash: null, updatedAt: null };
   if (!iHash) return rHash;
-  return (iHash.updatedAt || '') >= (rHash.updatedAt || '') ? iHash : rHash;
+  const chosen = (iHash.updatedAt || '') >= (rHash.updatedAt || '') ? iHash : rHash;
+  return {
+    ...chosen,
+    pinCampoSalt: chosen.pinCampoSalt || null,
+    pinCampoHash: chosen.pinCampoHash || null
+  };
 }
 
 function mergeFarmDocuments(remoteDoc, incomingPayload) {
@@ -268,6 +339,7 @@ function mergeFarmDocuments(remoteDoc, incomingPayload) {
     version: Date.now(),
     updatedAt: new Date().toISOString(),
     settingsUpdatedAt: incomingSetTs >= remoteSetTs ? incomingSetTs : remoteSetTs,
+    lastBackupDate: String(remoteDoc?.lastBackupDate || ''),
     deleted: mergedDeleted,
     state: mergedState
   };
@@ -295,10 +367,16 @@ async function readRemoteDoc(pathname, ifNoneMatch) {
 }
 
 function isAuthorized(remoteDoc, request, prevAuthHash = '') {
-  const expectedHash = remoteDoc?.state?.settings?.security?.passwordHash;
+  const sec = remoteDoc?.state?.settings?.security;
+  const expectedHash = sec?.passwordHash;
+  const campoHash = sec?.pinCampoHash;
   if (!expectedHash) return true;
   const provided = request.headers.get('x-farm-auth') || '';
-  return provided === expectedHash || (prevAuthHash && prevAuthHash === expectedHash);
+  return (
+    provided === expectedHash ||
+    (campoHash && provided === campoHash) ||
+    (prevAuthHash && prevAuthHash === expectedHash)
+  );
 }
 
 function buildPublicCatalog(remoteData) {
@@ -523,9 +601,70 @@ export async function GET(request) {
     const farmId = sanitizeFarmId(url.searchParams.get('farm'));
     const mode = url.searchParams.get('mode') || 'full';
     const pathname = `farms/${farmId}.json`;
-    const ifNoneMatch = (mode === 'auth' || mode === 'catalog' || mode === 'invoice') ? '' : (request.headers.get('x-sync-etag') || '');
+
+    if (mode === 'proof') {
+      const key = String(url.searchParams.get('k') || '').trim();
+      if (!/^[A-Za-z0-9_-]{18,48}$/.test(key)) {
+        return jsonResponse({ ok: false, error: 'invalid_proof_key' }, 400);
+      }
+      const res = await get(`proofs/${farmId}/${key}`, { access: 'private', useCache: true });
+      if (!res) {
+        return jsonResponse({ ok: false, error: 'proof_not_found' }, 404);
+      }
+      const mime = res.blob?.contentType || 'image/jpeg';
+      return new Response(res.stream, {
+        status: 200,
+        headers: {
+          'Content-Type': mime,
+          'Cache-Control': 'private, max-age=86400'
+        }
+      });
+    }
+
+    const ifNoneMatch = (mode === 'auth' || mode === 'catalog' || mode === 'invoice' || mode === 'backups' || mode === 'backup')
+      ? ''
+      : (request.headers.get('x-sync-etag') || '');
 
     const remote = await readRemoteDoc(pathname, ifNoneMatch);
+
+    if (mode === 'backups' || mode === 'backup') {
+      if (!remote.exists) {
+        return jsonResponse({ ok: false, error: 'farm_not_found' }, 404);
+      }
+      const sec = remote.data?.state?.settings?.security;
+      const expectedAdminHash = sec?.passwordHash;
+      const provided = request.headers.get('x-farm-auth') || '';
+      if (expectedAdminHash && provided !== expectedAdminHash) {
+        return jsonResponse({ ok: false, error: 'admin_auth_required' }, 401);
+      }
+      if (mode === 'backups') {
+        const listed = await list({ prefix: `backups/${farmId}/`, limit: 60 });
+        const backups = (listed.blobs || [])
+          .map((b) => {
+            const match = String(b.pathname || '').match(/(\d{4}-\d{2}-\d{2})\.json$/);
+            return {
+              date: match ? match[1] : '',
+              size: Number(b.size) || 0,
+              uploadedAt: b.uploadedAt || null
+            };
+          })
+          .filter((b) => b.date)
+          .sort((a, b) => b.date.localeCompare(a.date))
+          .slice(0, 30);
+        return jsonResponse({ ok: true, backups });
+      }
+      const date = String(url.searchParams.get('date') || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        return jsonResponse({ ok: false, error: 'invalid_backup_date' }, 400);
+      }
+      const bRes = await get(`backups/${farmId}/${date}.json`, { access: 'private', useCache: false });
+      if (!bRes) {
+        return jsonResponse({ ok: false, error: 'backup_not_found' }, 404);
+      }
+      const bText = await new Response(bRes.stream).text();
+      const bData = bText ? JSON.parse(bText) : null;
+      return jsonResponse({ ok: true, date, data: bData });
+    }
 
     if (mode === 'auth') {
       const sec = remote.data?.state?.settings?.security || null;
@@ -669,7 +808,8 @@ export async function POST(request) {
       const nowISO = new Date().toISOString();
       const fecha = String(payload?.fecha || '').slice(0, 10) || nowISO.slice(0, 10);
       const referenciaPago = sanitizeReferencia(payload?.referenciaPago);
-      const comprobantePago = sanitizeProofDataUrl(payload?.comprobantePago);
+      const rawProofOrder = sanitizeProofDataUrl(payload?.comprobantePago);
+      const comprobantePago = rawProofOrder ? await offloadProofDataUrl(rawProofOrder, farmId) : '';
 
       const newOrder = {
         id: `ord_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -806,7 +946,8 @@ export async function POST(request) {
       }
 
       const referenciaPago = sanitizeReferencia(payload?.referenciaPago);
-      const comprobantePago = sanitizeProofDataUrl(payload?.comprobantePago);
+      const rawProofPayment = sanitizeProofDataUrl(payload?.comprobantePago);
+      const comprobantePago = rawProofPayment ? await offloadProofDataUrl(rawProofPayment, farmId) : '';
       const notas = String(payload?.notas || '').trim().slice(0, 240);
       const tasaBCV = Math.round((Number(nextDoc.state?.settings?.tasaBCV) || 0) * 100) / 100;
       const montoUsdInput = Math.round((Number(payload?.montoUsd) || 0) * 100) / 100;
@@ -921,7 +1062,37 @@ export async function POST(request) {
       );
     }
 
+    const remoteSec = remote.data?.state?.settings?.security;
+    const providedAuth = request.headers.get('x-farm-auth') || '';
+    const isCampoAuth = Boolean(
+      remoteSec?.passwordHash &&
+      remoteSec?.pinCampoHash &&
+      providedAuth === remoteSec.pinCampoHash &&
+      providedAuth !== remoteSec.passwordHash
+    );
+    if (isCampoAuth && payload.state?.settings) {
+      payload.state.settings.security = remoteSec;
+    }
+
     const merged = mergeFarmDocuments(remote.data, payload);
+    await offloadStateProofs(merged.state, farmId);
+
+    const todayVE = getCaracasTodayISO();
+    const shouldBackupToday = merged.lastBackupDate !== todayVE;
+    const serialized = JSON.stringify(shouldBackupToday ? { ...merged, lastBackupDate: todayVE } : merged);
+    if (shouldBackupToday) {
+      try {
+        await put(`backups/${farmId}/${todayVE}.json`, serialized, {
+          access: 'private',
+          contentType: 'application/json',
+          allowOverwrite: true
+        });
+        merged.lastBackupDate = todayVE;
+      } catch (bkErr) {
+        console.warn('No se pudo crear respaldo automático diario:', bkErr?.message || bkErr);
+      }
+    }
+
     const blob = await put(pathname, JSON.stringify(merged), {
       access: 'private',
       contentType: 'application/json',

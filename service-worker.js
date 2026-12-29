@@ -1,4 +1,4 @@
-const CACHE_NAME = 'avicola-la-costa-v1.20.3';
+const CACHE_NAME = 'avicola-la-costa-v1.21.0';
 
 const APP_SHELL = [
   './',
@@ -13,6 +13,7 @@ const APP_SHELL = [
   './js/auth-ui.js',
   './js/store.js',
   './js/audit-ui.js',
+  './js/receipts.js',
   './js/notifications-ui.js',
   './js/calculations.js',
   './js/galpon-modals.js',
@@ -53,6 +54,18 @@ self.addEventListener('activate', (event) => {
           .map((key) => caches.delete(key))
       )
     ).then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification?.close();
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      if (clients.length > 0) {
+        return clients[0].focus();
+      }
+      return self.clients.openWindow('./index.html');
+    })
   );
 });
 

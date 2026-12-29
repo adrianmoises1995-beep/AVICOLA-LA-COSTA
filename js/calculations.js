@@ -738,7 +738,15 @@ export function calculateCashFlow(state, periodType = 'mes', anchorDateStr = get
   // Deuda total activa (lo que me deben hoy)
   const { deudores, totalPorCobrar } = calculateClientBalances(clients, sales);
 
-  const gastosPeriodo = expenses.filter((e) => matchesPeriod(e.fecha));
+  const gastosPagados = expenses.filter((e) => e.estadoPago !== 'Pendiente');
+  const cuentasPorPagar = expenses
+    .filter((e) => e.estadoPago === 'Pendiente')
+    .sort((a, b) => String(a.fechaVencimiento || a.fecha || '').localeCompare(String(b.fechaVencimiento || b.fecha || '')));
+  const totalPorPagar = Math.round(
+    cuentasPorPagar.reduce((sum, e) => sum + (Number(e.total) || 0), 0) * 100
+  ) / 100;
+
+  const gastosPeriodo = gastosPagados.filter((e) => matchesPeriod(e.fechaPago || e.fecha));
   const inversionPorCategoria = {
     Alimento: 0,
     Separadores: 0,
@@ -764,7 +772,7 @@ export function calculateCashFlow(state, periodType = 'mes', anchorDateStr = get
     Otros: 0
   };
   let totalInvertidoHistorico = 0;
-  for (const g of expenses) {
+  for (const g of gastosPagados) {
     const monto = Number(g.total) || 0;
     totalInvertidoHistorico += monto;
     if (Object.prototype.hasOwnProperty.call(inversionHistoricaPorCategoria, g.categoria)) {
@@ -777,7 +785,7 @@ export function calculateCashFlow(state, periodType = 'mes', anchorDateStr = get
   const utilidadNetaReal = totalCobrado - totalInvertido;
   const margenNeto = totalCobrado > 0 ? (utilidadNetaReal / totalCobrado) * 100 : 0;
 
-  const totalInvertidoBs = gastosPeriodo.reduce((sum, g) => sum + getExpenseRateInfo(g, state).totalBs, 0);
+  const totalInvertidoBs = gastosPeriodo.reduce((sum, g) => sum + (Number(g.totalBsPagado) > 0 ? Number(g.totalBsPagado) : getExpenseRateInfo(g, state).totalBs), 0);
 
   // Tabla detallada cronológica con tasas históricas
   const movimientos = [
@@ -797,26 +805,30 @@ export function calculateCashFlow(state, periodType = 'mes', anchorDateStr = get
         totalBsVenta: refBsVenta,
         diffBs: Math.round((entry.montoBs - refBsVenta) * 100) / 100,
         exactRate: entry.exactRate,
+        metodoPago: entry.metodoPago || '',
         referenciaPago: entry.referenciaPago || '',
         comprobantePago: entry.comprobantePago || ''
       };
     }),
     ...gastosPeriodo.map((g) => {
       const info = getExpenseRateInfo(g, state);
+      const effBs = Number(g.totalBsPagado) > 0 ? Number(g.totalBsPagado) : info.totalBs;
+      const effRate = Number(g.tasaPago) > 0 ? Number(g.tasaPago) : info.tasa;
       return {
         id: g.id,
-        fecha: g.fecha,
+        fecha: g.fechaPago || g.fecha,
         tipo: 'Egreso',
         categoria: g.categoria,
         detalle: g.descripcion || `${g.categoria}${g.cantidad ? ` (${g.cantidad} u.)` : ''}`,
         monto: -(Number(g.total) || 0),
-        tasa: info.tasa,
+        tasa: effRate,
         tasaVenta: info.tasa,
-        totalBs: -info.totalBs,
+        totalBs: -effBs,
         totalBsVenta: -info.totalBs,
         diffBs: 0,
         exactRate: info.exact,
-        referenciaPago: '',
+        metodoPago: g.metodoPago || '',
+        referenciaPago: g.referenciaPago || '',
         comprobantePago: ''
       };
     })
@@ -832,6 +844,8 @@ export function calculateCashFlow(state, periodType = 'mes', anchorDateStr = get
     totalPorCobrarGlobal: totalPorCobrar,
     porCobrarPeriodo,
     deudores,
+    cuentasPorPagar,
+    totalPorPagar,
     inversionPorCategoria,
     totalInvertido,
     totalInvertidoBs,
@@ -1392,6 +1406,7 @@ export function getSalePaymentEntries(sale, state) {
         tasaBCV,
         montoBs,
         exactRate: (Number(a.tasaBCV) || 0) > 0,
+        metodoPago: a.metodoPago || '',
         referenciaPago: a.referenciaPago || '',
         comprobantePago: a.comprobantePago || '',
         notas: a.notas || '',
@@ -1408,6 +1423,7 @@ export function getSalePaymentEntries(sale, state) {
         tasaBCV: info.tasaCobro,
         montoBs: info.totalBsCobro,
         exactRate: info.exactCobro,
+        metodoPago: sale?.metodoPago || '',
         referenciaPago: sale?.referenciaPago || '',
         comprobantePago: sale?.comprobantePago || '',
         notas: sale?.notasPago || '',
@@ -1782,4 +1798,169 @@ export function calculateProfitabilitySeries(state, granularity = 'mes') {
   };
 
   return { granularity, series, current };
+}
+
+// ---------------- ANTIGÜEDAD DE DEUDA / MORA ----------------
+
+export function getDebtAgingInfo(sale, todayISO = getTodayISO()) {
+  const pay = getSalePaymentSummary(sale);
+  if (pay.isPaid || !sale?.fecha) {
+    return { dias: 0, bucket: '0-7', label: 'Al día', badgeClass: 'badge-green', isOverdue: false };
+  }
+  const saleDt = parseISODate(sale.fecha);
+  const todayDt = parseISODate(todayISO);
+  const dias = Math.max(0, Math.floor((todayDt - saleDt) / 86400000));
+  if (dias <= 7) {
+    return { dias, bucket: '0-7', label: dias === 0 ? 'Hoy' : `${dias}d`, badgeClass: 'badge-green', isOverdue: false };
+  }
+  if (dias <= 15) {
+    return { dias, bucket: '8-15', label: `${dias}d`, badgeClass: 'badge-amber', isOverdue: true };
+  }
+  if (dias <= 30) {
+    return { dias, bucket: '16-30', label: `${dias}d`, badgeClass: 'badge-amber', isOverdue: true };
+  }
+  return { dias, bucket: '30+', label: `${dias}d venc.`, badgeClass: 'badge-red', isOverdue: true };
+}
+
+export function getDebtorAgingSummary(debtor, todayISO = getTodayISO()) {
+  const ventas = Array.isArray(debtor?.ventasPendientes) ? debtor.ventasPendientes : [];
+  let maxDias = 0;
+  let oldestFecha = '';
+  for (const s of ventas) {
+    const info = getDebtAgingInfo(s, todayISO);
+    if (info.dias >= maxDias) {
+      maxDias = info.dias;
+      if (!oldestFecha || (s.fecha || '') < oldestFecha) oldestFecha = s.fecha || '';
+    }
+  }
+  const bucket = maxDias <= 7 ? '0-7' : (maxDias <= 15 ? '8-15' : (maxDias <= 30 ? '16-30' : '30+'));
+  const badgeClass = maxDias <= 7 ? 'badge-green' : (maxDias <= 30 ? 'badge-amber' : 'badge-red');
+  return {
+    dias: maxDias,
+    oldestFecha,
+    bucket,
+    label: maxDias === 0 ? 'Hoy' : (maxDias > 30 ? `${maxDias}d venc.` : `${maxDias}d`),
+    badgeClass,
+    isOverdue: maxDias > 7
+  };
+}
+
+export function getAgingSummaryBuckets(sales = [], todayISO = getTodayISO()) {
+  const buckets = {
+    '0-7': { label: '0–7 días', usd: 0, count: 0, cls: 'badge-green' },
+    '8-15': { label: '8–15 días', usd: 0, count: 0, cls: 'badge-amber' },
+    '16-30': { label: '16–30 días', usd: 0, count: 0, cls: 'badge-amber' },
+    '30+': { label: '+30 días', usd: 0, count: 0, cls: 'badge-red' }
+  };
+  let totalUsd = 0;
+  for (const s of sales) {
+    const pay = getSalePaymentSummary(s);
+    if (pay.isPaid) continue;
+    const info = getDebtAgingInfo(s, todayISO);
+    buckets[info.bucket].usd = Math.round((buckets[info.bucket].usd + pay.saldoUsd) * 100) / 100;
+    buckets[info.bucket].count += 1;
+    totalUsd = Math.round((totalUsd + pay.saldoUsd) * 100) / 100;
+  }
+  return { buckets, totalUsd };
+}
+
+// ---------------- EDAD DEL LOTE Y SANIDAD ----------------
+
+export function getFlockAgeInfo(galpon, todayISO = getTodayISO()) {
+  const fechaIngreso = String(galpon?.fechaIngreso || '').slice(0, 10);
+  const semanasIni = Math.max(0, Number(galpon?.semanasIniciales) || 0);
+  if (!fechaIngreso) {
+    return null;
+  }
+  const startDt = parseISODate(fechaIngreso);
+  const todayDt = parseISODate(todayISO);
+  const diffDays = Math.max(0, Math.floor((todayDt - startDt) / 86400000));
+  const semanas = Math.round((semanasIni + diffDays / 7) * 10) / 10;
+  let fase = 'Cría / Levante';
+  let badgeClass = 'badge-neutral';
+  if (semanas >= 18 && semanas < 24) {
+    fase = 'Inicio postura';
+    badgeClass = 'badge-amber';
+  } else if (semanas >= 24 && semanas < 45) {
+    fase = 'Pico de postura';
+    badgeClass = 'badge-green';
+  } else if (semanas >= 45 && semanas < 72) {
+    fase = 'Meseta / Estable';
+    badgeClass = 'badge-green';
+  } else if (semanas >= 72) {
+    fase = 'Final de ciclo';
+    badgeClass = 'badge-red';
+  }
+  return { semanas, fase, badgeClass, fechaIngreso };
+}
+
+export function getSanidadAlerts(sanidadLogs = [], todayISO = getTodayISO()) {
+  const todayDt = parseISODate(todayISO);
+  const alerts = [];
+  for (const log of Array.isArray(sanidadLogs) ? sanidadLogs : []) {
+    if (!log || log.completada || !log.proximaFecha) continue;
+    const dueDt = parseISODate(log.proximaFecha);
+    const diffDays = Math.floor((dueDt - todayDt) / 86400000);
+    if (diffDays <= 7) {
+      alerts.push({
+        ...log,
+        diasRestantes: diffDays,
+        isOverdue: diffDays < 0,
+        statusLabel: diffDays < 0
+          ? `Vencida (${Math.abs(diffDays)}d)`
+          : (diffDays === 0 ? '¡Toca hoy!' : `En ${diffDays}d`)
+      });
+    }
+  }
+  return alerts.sort((a, b) => a.diasRestantes - b.diasRestantes);
+}
+
+// ---------------- CIERRE DE CAJA POR MÉTODO ----------------
+
+export function calculateCajaSummary(state, periodType = 'dia', anchorDateStr = getTodayISO()) {
+  const cf = calculateCashFlow(state, periodType, anchorDateStr);
+  const byMethod = new Map();
+
+  const ensureMethod = (name) => {
+    const key = String(name || '').trim() || 'Sin especificar';
+    if (!byMethod.has(key)) {
+      byMethod.set(key, {
+        metodo: key,
+        ingresosUsd: 0,
+        ingresosBs: 0,
+        egresosUsd: 0,
+        egresosBs: 0,
+        netoUsd: 0,
+        netoBs: 0,
+        count: 0
+      });
+    }
+    return byMethod.get(key);
+  };
+
+  for (const m of cf.movimientos) {
+    const bucket = ensureMethod(m.metodoPago);
+    if (m.tipo === 'Ingreso') {
+      bucket.ingresosUsd = Math.round((bucket.ingresosUsd + m.monto) * 100) / 100;
+      bucket.ingresosBs = Math.round((bucket.ingresosBs + m.totalBs) * 100) / 100;
+    } else {
+      bucket.egresosUsd = Math.round((bucket.egresosUsd + Math.abs(m.monto)) * 100) / 100;
+      bucket.egresosBs = Math.round((bucket.egresosBs + Math.abs(m.totalBs)) * 100) / 100;
+    }
+    bucket.netoUsd = Math.round((bucket.ingresosUsd - bucket.egresosUsd) * 100) / 100;
+    bucket.netoBs = Math.round((bucket.ingresosBs - bucket.egresosBs) * 100) / 100;
+    bucket.count += 1;
+  }
+
+  return {
+    period: cf.period,
+    totalIngresosUsd: cf.totalCobrado,
+    totalIngresosBs: cf.totalCobradoBs,
+    totalEgresosUsd: cf.totalInvertido,
+    totalEgresosBs: cf.totalInvertidoBs,
+    netoUsd: cf.utilidadNetaReal,
+    netoBs: Math.round((cf.totalCobradoBs - cf.totalInvertidoBs) * 100) / 100,
+    totalPorPagar: cf.totalPorPagar,
+    byMethod: Array.from(byMethod.values()).sort((a, b) => (b.ingresosUsd + b.egresosUsd) - (a.ingresosUsd + a.egresosUsd))
+  };
 }

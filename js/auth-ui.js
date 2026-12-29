@@ -2,7 +2,7 @@ import { store } from './store.js';
 import {
   getStoredAuth,
   createPasswordCredentials,
-  verifyPassword,
+  verifyPasswordWithRole,
   isSessionUnlocked,
   setSessionUnlocked,
   checkBiometricCapability,
@@ -27,8 +27,8 @@ export function lockApp() {
   renderAuthScreen(store.getSnapshot());
 }
 
-export function unlockApp(onUnlocked) {
-  setSessionUnlocked(true);
+export function unlockApp(onUnlocked, role = null) {
+  setSessionUnlocked(true, role || 'admin');
   document.body.classList.remove('is-locked');
   const root = document.getElementById('auth-screen');
   if (root) {
@@ -207,14 +207,14 @@ export async function renderAuthScreen(state, onUnlocked, errorMsg = '') {
   root.querySelector('#auth-login-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const pass = root.querySelector('#auth-pass').value;
-    const ok = await verifyPassword(pass, store.getSnapshot().settings);
-    if (!ok) {
+    const role = await verifyPasswordWithRole(pass, store.getSnapshot().settings);
+    if (!role) {
       renderAuthScreen(store.getSnapshot(), onUnlocked, 'Contraseña incorrecta. Verifica e intenta nuevamente.');
       return;
     }
 
     const enrollBio = Boolean(root.querySelector('#auth-enroll-bio-login')?.checked);
-    if (enrollBio && bioCap.supported) {
+    if (enrollBio && bioCap.supported && role === 'admin') {
       try {
         await registerBiometric();
         showToast('Huella activada para próximos ingresos');
@@ -223,7 +223,7 @@ export async function renderAuthScreen(state, onUnlocked, errorMsg = '') {
       }
     }
 
-    unlockApp(onUnlocked);
+    unlockApp(onUnlocked, role);
   });
 }
 

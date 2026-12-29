@@ -3,8 +3,12 @@ import {
   getStoredAuth,
   isSessionUnlocked,
   setSessionUnlocked,
-  forceAdoptRemoteAuth
+  forceAdoptRemoteAuth,
+  isCampoSession
 } from './auth.js';
+
+export const PAYMENT_METHODS = ['Pago Móvil', 'Efectivo USD', 'Efectivo Bs.', 'Zelle', 'Transferencia', 'Otro'];
+export const SANIDAD_TYPES = ['Vacuna', 'Vitamina', 'Desparasitación', 'Tratamiento', 'Otro'];
 
 const SYNC_API_URL = `/api/sync?farm=${encodeURIComponent(FARM_ID)}`;
 const CLOUD_POLL_INTERVAL_MS = 25000;
@@ -353,6 +357,7 @@ class DataStore {
       mortalities: [],
       feedConsumptions: [],
       losses: [],
+      sanidadLogs: [],
       orders: [],
       paymentReports: [],
       rateHistory: [],
@@ -383,6 +388,7 @@ class DataStore {
         mortalities: {},
         feedConsumptions: {},
         losses: {},
+        sanidadLogs: {},
         orders: {},
         paymentReports: {},
         rateHistory: {},
@@ -406,6 +412,7 @@ class DataStore {
       mortalities: false,
       feedConsumptions: false,
       losses: false,
+      sanidadLogs: false,
       orders: false,
       paymentReports: false,
       rateHistory: false,
@@ -594,7 +601,7 @@ class DataStore {
     this.unsubscribers.push(unsubSettings);
 
     // 2. Collections
-    const cols = ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'losses', 'orders', 'paymentReports', 'rateHistory', 'auditLogs'];
+    const cols = ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'losses', 'sanidadLogs', 'orders', 'paymentReports', 'rateHistory', 'auditLogs'];
     for (const colName of cols) {
       const colRef = collection(db, 'farms', FARM_ID, colName);
       const unsub = onSnapshot(
@@ -628,7 +635,9 @@ class DataStore {
   getCloudAuthHeaders() {
     const headers = { 'Content-Type': 'application/json' };
     const auth = getStoredAuth(this.state.settings);
-    if (auth?.passwordHash) {
+    if (isCampoSession() && auth?.pinCampoHash) {
+      headers['x-farm-auth'] = auth.pinCampoHash;
+    } else if (auth?.passwordHash) {
       headers['x-farm-auth'] = auth.passwordHash;
     }
     return headers;
@@ -1238,11 +1247,12 @@ class DataStore {
       ? Math.round(Number(sale.totalBs) * 100) / 100
       : (tasaBCV > 0 ? Math.round(totalVenta * tasaBCV * 100) / 100 : 0);
     const isPaid = sale.estado === 'Pagado';
+    const metodoPago = sale.metodoPago ? String(sale.metodoPago).trim().slice(0, 40) : '';
     const tasaCobro = isPaid ? Math.round((Number(sale.tasaCobro) || tasaBCV) * 100) / 100 : 0;
     const totalBsCobrado = isPaid
       ? (Number(sale.totalBsCobrado) > 0 ? Math.round(Number(sale.totalBsCobrado) * 100) / 100 : (tasaCobro > 0 ? Math.round(totalVenta * tasaCobro * 100) / 100 : 0))
       : 0;
-    const fecha = sale.fecha || new Date().toISOString().slice(0, 10);
+    const fecha = sale.fecha || getCaracasTodayISO();
 
     const saved = await this.saveDoc('sales', {
       ...sale,
@@ -1251,6 +1261,7 @@ class DataStore {
       tasaBCV,
       tasaVenta: tasaBCV,
       totalBs,
+      metodoPago: isPaid ? metodoPago : '',
       tasaCobro: isPaid ? tasaCobro : null,
       totalBsCobrado: isPaid ? totalBsCobrado : null,
       abonos: Array.isArray(sale.abonos) ? sale.abonos : (isPaid ? [{
@@ -1259,6 +1270,7 @@ class DataStore {
         montoUsd: totalVenta,
         tasaBCV: tasaCobro,
         montoBs: totalBsCobrado,
+        metodoPago,
         referenciaPago: sale.referenciaPago ? String(sale.referenciaPago).trim().slice(0, 60) : '',
         comprobantePago: sale.comprobantePago || '',
         notas: sale.notasPago ? String(sale.notasPago).trim().slice(0, 240) : 'Pago al despacho',
@@ -1362,6 +1374,7 @@ class DataStore {
       ? String(payment.referenciaPago || '').trim().slice(0, 60)
       : '';
     const comprobantePago = payment.comprobantePago || '';
+    const metodoPago = payment.metodoPago ? String(payment.metodoPago).trim().slice(0, 40) : '';
     const notasPago = payment.notasPago ? String(payment.notasPago).trim().slice(0, 240) : '';
     const nowIso = new Date().toISOString();
 
@@ -1371,6 +1384,7 @@ class DataStore {
       montoUsd,
       tasaBCV: tasaCobro,
       montoBs,
+      metodoPago,
       referenciaPago,
       comprobantePago,
       notas: notasPago,
@@ -1521,7 +1535,11 @@ class DataStore {
     const totalBs = expense.totalBs !== undefined && Number(expense.totalBs) > 0
       ? Math.round(Number(expense.totalBs) * 100) / 100
       : (tasaBCV > 0 ? Math.round(total * tasaBCV * 100) / 100 : 0);
-    const fecha = expense.fecha || new Date().toISOString().slice(0, 10);
+    const fecha = expense.fecha || getCaracasTodayISO();
+    const estadoPago = expense.estadoPago === 'Pendiente' ? 'Pendiente' : 'Pagado';
+    const metodoPago = estadoPago === 'Pagado' ? String(expense.metodoPago || '').trim().slice(0, 40) : '';
+    const fechaPago = estadoPago === 'Pagado' ? (expense.fechaPago || fecha) : null;
+    const fechaVencimiento = estadoPago === 'Pendiente' ? String(expense.fechaVencimiento || '').slice(0, 10) : '';
 
     const saved = await this.saveDoc('expenses', {
       ...expense,
@@ -1529,6 +1547,10 @@ class DataStore {
       total,
       tasaBCV,
       totalBs,
+      estadoPago,
+      metodoPago,
+      fechaPago,
+      fechaVencimiento,
       createdAt: expense.createdAt || new Date().toISOString()
     });
     if (tasaBCV > 0) {
@@ -1536,11 +1558,12 @@ class DataStore {
     }
     const monto = Number(saved.total || 0).toFixed(2);
     const covLabel = saved.categoria === 'Mano de obra' && saved.diasCobertura ? ` (${saved.diasCobertura}d)` : '';
+    const payLabel = estadoPago === 'Pendiente' ? ' · Por pagar' : (metodoPago ? ` · ${metodoPago}` : '');
     const rateTxt = tasaBCV > 0 ? ` · Bs. ${totalBs.toFixed(2)} @ ${tasaBCV.toFixed(2)}` : '';
     await this.recordAudit(
       'crear',
       'Insumo / Gasto',
-      `${saved.categoria}${covLabel}: ${saved.descripcion || saved.categoria} ($${monto}${rateTxt})`
+      `${saved.categoria}${covLabel}: ${saved.descripcion || saved.categoria} ($${monto}${rateTxt}${payLabel})`
     );
     return saved;
   }
@@ -1551,7 +1574,19 @@ class DataStore {
     const tasaBCV = Math.round((Number(expense.tasaBCV) || Number(prev.tasaBCV) || defaultRate) * 100) / 100;
     const total = Math.round((Number(expense.total) || 0) * 100) / 100;
     const totalBs = tasaBCV > 0 ? Math.round(total * tasaBCV * 100) / 100 : 0;
-    const fecha = expense.fecha || prev.fecha || new Date().toISOString().slice(0, 10);
+    const fecha = expense.fecha || prev.fecha || getCaracasTodayISO();
+    const estadoPago = expense.estadoPago !== undefined
+      ? (expense.estadoPago === 'Pendiente' ? 'Pendiente' : 'Pagado')
+      : (prev.estadoPago === 'Pendiente' ? 'Pendiente' : 'Pagado');
+    const metodoPago = estadoPago === 'Pagado'
+      ? String(expense.metodoPago !== undefined ? expense.metodoPago : (prev.metodoPago || '')).trim().slice(0, 40)
+      : '';
+    const fechaPago = estadoPago === 'Pagado'
+      ? (expense.fechaPago || prev.fechaPago || fecha)
+      : null;
+    const fechaVencimiento = estadoPago === 'Pendiente'
+      ? String(expense.fechaVencimiento !== undefined ? expense.fechaVencimiento : (prev.fechaVencimiento || '')).slice(0, 10)
+      : '';
 
     const saved = await this.saveDoc('expenses', {
       ...prev,
@@ -1561,6 +1596,10 @@ class DataStore {
       total,
       tasaBCV,
       totalBs,
+      estadoPago,
+      metodoPago,
+      fechaPago,
+      fechaVencimiento,
       createdAt: prev.createdAt || expense.createdAt || new Date().toISOString()
     });
     if (tasaBCV > 0) {
@@ -1577,6 +1616,59 @@ class DataStore {
       `Modificó ${saved.categoria} (${saved.fecha}${covLabel}): ${oldQty}→${newQty} u. · $${oldTot}→$${newTot}`
     );
     return saved;
+  }
+
+  async markExpensePaid(id, { fechaPago = null, metodoPago = 'Pago Móvil', referenciaPago = '' } = {}) {
+    const prev = this.state.expenses.find((x) => x.id === id);
+    if (!prev) return null;
+    const payDate = fechaPago || getCaracasTodayISO();
+    const defaultRate = Math.round((Number(this.state.settings?.tasaBCV) || 0) * 100) / 100;
+    const tasaPago = defaultRate || Number(prev.tasaBCV) || 0;
+    const saved = await this.saveDoc('expenses', {
+      ...prev,
+      estadoPago: 'Pagado',
+      fechaPago: payDate,
+      metodoPago: String(metodoPago || 'Pago Móvil').trim().slice(0, 40),
+      referenciaPago: String(referenciaPago || prev.referenciaPago || '').trim().slice(0, 60),
+      tasaPago,
+      totalBsPagado: tasaPago > 0 ? Math.round((Number(prev.total) || 0) * tasaPago * 100) / 100 : (Number(prev.totalBs) || 0)
+    });
+    await this.recordAudit(
+      'pagar',
+      'Cuenta por Pagar',
+      `Pagó ${saved.categoria}: ${saved.descripcion || saved.categoria} ($${Number(saved.total || 0).toFixed(2)} · ${saved.metodoPago})`
+    );
+    return saved;
+  }
+
+  async addSanidadLog(entry) {
+    const fecha = entry.fecha || getCaracasTodayISO();
+    const saved = await this.saveDoc('sanidadLogs', {
+      ...entry,
+      fecha,
+      tipo: String(entry.tipo || 'Vacuna').trim().slice(0, 40),
+      producto: String(entry.producto || '').trim().slice(0, 120),
+      dosis: String(entry.dosis || '').trim().slice(0, 80),
+      costo: Math.max(0, Math.round((Number(entry.costo) || 0) * 100) / 100),
+      proximaFecha: entry.proximaFecha ? String(entry.proximaFecha).slice(0, 10) : '',
+      notas: String(entry.notas || '').trim().slice(0, 240),
+      completada: Boolean(entry.completada),
+      createdAt: entry.createdAt || new Date().toISOString()
+    });
+    await this.recordAudit(
+      'crear',
+      'Sanidad',
+      `${saved.tipo}: ${saved.producto || saved.tipo} en ${saved.galponNombre || 'Galpón'}${saved.proximaFecha ? ` · Próx: ${saved.proximaFecha}` : ''}`
+    );
+    return saved;
+  }
+
+  async deleteSanidadLog(id) {
+    const prev = (this.state.sanidadLogs || []).find((x) => x.id === id);
+    await this.deleteDocItem('sanidadLogs', id);
+    if (prev) {
+      await this.recordAudit('eliminar', 'Sanidad', `Eliminó registro de sanidad: ${prev.producto || prev.tipo}`);
+    }
   }
 
   async deleteExpense(id) {
@@ -1950,10 +2042,33 @@ class DataStore {
       this.state.expenses.length > 0 ||
       this.state.mortalities.length > 0 ||
       this.state.losses.length > 0 ||
+      (this.state.sanidadLogs || []).length > 0 ||
       this.state.orders.length > 0 ||
       (this.state.paymentReports || []).length > 0 ||
       (this.state.rateHistory || []).length > 0
     );
+  }
+
+  async listCloudBackups() {
+    if (this.syncStatus.mode !== 'cloud') return [];
+    const res = await fetch(`${SYNC_API_URL}&mode=backups`, {
+      headers: this.getCloudAuthHeaders(),
+      cache: 'no-store'
+    });
+    if (!res.ok) throw new Error(res.status === 401 ? 'Solo Admin puede ver respaldos' : `HTTP ${res.status}`);
+    const json = await res.json();
+    return Array.isArray(json?.backups) ? json.backups : [];
+  }
+
+  async fetchCloudBackup(date) {
+    if (this.syncStatus.mode !== 'cloud') return null;
+    const res = await fetch(`${SYNC_API_URL}&mode=backup&date=${encodeURIComponent(date)}`, {
+      headers: this.getCloudAuthHeaders(),
+      cache: 'no-store'
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = await res.json();
+    return json?.data?.state || json?.data || null;
   }
 
   async uploadLocalBackupToFirestore(data = this.state) {
@@ -1968,7 +2083,7 @@ class DataStore {
       batch.set(settingsRef, mergeSettings(data.settings), { merge: true });
     }
 
-    for (const colName of ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'losses', 'orders', 'paymentReports', 'rateHistory', 'auditLogs']) {
+    for (const colName of ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'losses', 'sanidadLogs', 'orders', 'paymentReports', 'rateHistory', 'auditLogs']) {
       const list = Array.isArray(data[colName]) ? data[colName] : [];
       for (const item of list) {
         const id = item.id || generateId(colName.slice(0, 4));
@@ -1990,6 +2105,7 @@ class DataStore {
       mortalities: Array.isArray(backupData.mortalities) ? backupData.mortalities : [],
       feedConsumptions: Array.isArray(backupData.feedConsumptions) ? backupData.feedConsumptions : [],
       losses: Array.isArray(backupData.losses) ? backupData.losses : [],
+      sanidadLogs: Array.isArray(backupData.sanidadLogs) ? backupData.sanidadLogs : [],
       orders: Array.isArray(backupData.orders) ? backupData.orders : [],
       paymentReports: Array.isArray(backupData.paymentReports) ? backupData.paymentReports : [],
       rateHistory: Array.isArray(backupData.rateHistory) ? backupData.rateHistory : [],
