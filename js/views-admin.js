@@ -2301,8 +2301,3 @@ export function renderFinanzasView(container, state, uiState) {
     showToast('Estructura de costos guardada y sincronizada');
   });
 }
-rio (M.O.: $${updated.estructuraCostos.manoObraMensual}, Modo: ${manoObraModo})`
-    });
-    showToast('Estructura de costos guardada y sincronizada');
-  });
-}

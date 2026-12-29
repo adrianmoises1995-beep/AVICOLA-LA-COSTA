@@ -86,7 +86,7 @@ export function renderConfigView(container, state) {
           <button type="button" class="btn btn-primary" id="btn-cloud-sync-now">🔄 Sincronizar Ahora</button>
           ${!isCampoSession() ? `<button type="button" class="btn btn-secondary" id="btn-cloud-backups">☁️ Respaldos Diarios</button>` : ''}
         ` : ''}
-        <button type="button" class="btn btn-secondary" id="btn-refresh-app">📲 Actualizar App (v1.21.0)</button>
+        <button type="button" class="btn btn-secondary" id="btn-refresh-app">📲 Actualizar App (v1.21.1)</button>
         <button type="button" class="btn btn-secondary" id="btn-fb-guide">📖 Guía Firebase (Opcional)</button>
         ${syncStatus.mode === 'firebase' && store.hasLocalOnlyData() ? `
           <button type="button" class="btn btn-secondary" id="btn-push-local">☁️ Subir datos locales a Firebase</button>
@@ -395,7 +395,7 @@ export function renderConfigView(container, state) {
       // ignore
     }
     const url = new URL(window.location.href);
-    url.searchParams.set('v', '1.21.0');
+    url.searchParams.set('v', '1.21.1');
     url.searchParams.set('t', String(Date.now()));
     window.location.replace(url.toString());
   });

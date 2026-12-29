@@ -1,4 +1,4 @@
-import { store, EGG_TYPES } from './store.js';
+import { store, EGG_TYPES, PAYMENT_METHODS } from './store.js';
 import {
   calculateInventory,
   calculateSupplyInventory,
@@ -13,6 +13,8 @@ import {
   getWeekBounds,
   getExpenseRateInfo,
   getSaleItems,
+  getFlockAgeInfo,
+  getSanidadAlerts,
   splitCajasYCartones,
   toCartones,
   formatCajasYCartones,
