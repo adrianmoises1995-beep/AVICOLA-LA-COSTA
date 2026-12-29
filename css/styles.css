@@ -85,6 +85,13 @@ html, body {
   flex-shrink: 0;
 }
 
+.brand-logo-emblem {
+  padding: 5px;
+  background: linear-gradient(180deg, #D97706 0%, #B45309 100%);
+  border: 1.5px solid rgba(255, 255, 255, 0.45);
+  box-shadow: 0 4px 10px rgba(180, 83, 9, 0.25);
+}
+
 .brand h1 {
   margin: 0;
   font-size: 1.06rem;
@@ -1042,6 +1049,7 @@ input:focus, select:focus {
 }
 
 .nav-tab {
+  position: relative;
   flex: 1;
   min-width: 54px;
   max-width: 120px;
@@ -1052,17 +1060,29 @@ input:focus, select:focus {
   flex-direction: column;
   align-items: center;
   gap: 2px;
-  padding: 4px 2px;
-  border-radius: 10px;
+  padding: 6px 3px 5px;
+  border-radius: 12px;
   cursor: pointer;
+  transition: color 0.16s ease, background 0.16s ease;
 }
 
-.nav-icon { font-size: 1.24rem; line-height: 1.1; }
-.nav-label { font-size: 0.68rem; font-weight: 700; white-space: nowrap; }
+.nav-icon { font-size: 1.22rem; line-height: 1.1; }
+.nav-label { font-size: 0.67rem; font-weight: 700; white-space: nowrap; letter-spacing: -0.01em; }
 
 .nav-tab.active {
   color: var(--primary);
-  background: var(--primary-soft);
+  background: linear-gradient(180deg, rgba(254, 243, 199, 0.9) 0%, rgba(254, 243, 199, 0.45) 100%);
+}
+
+.nav-tab.active::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 24%;
+  right: 24%;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--primary);
 }
 
 /* Modal & Toast */
@@ -1504,13 +1524,13 @@ input[type="password"] {
 /* Header Tablero link & Notification Bell */
 .btn-header-dashboard {
   text-decoration: none;
-  background: #0F172A;
-  color: #FFFFFF;
-  border-color: #0F172A;
+  background: linear-gradient(135deg, #3B2314 0%, #5C341A 100%);
+  color: #FFFDF7;
+  border-color: #3B2314;
 }
 
 .btn-header-dashboard:hover {
-  background: #1E293B;
+  background: linear-gradient(135deg, #2C1A10 0%, #4A2B18 100%);
 }
 
 .btn-header-notif {
@@ -1635,8 +1655,8 @@ input[type="password"] {
 
 /* ==================== STANDALONE EXECUTIVE DASHBOARD ==================== */
 .dashboard-body {
-  background: #F3F4F6;
-  color: #0F172A;
+  background: radial-gradient(circle at top right, #FBF6EB 0%, var(--bg) 55%);
+  color: var(--text);
   overflow-x: hidden;
   width: 100%;
 }
@@ -1645,12 +1665,12 @@ input[type="password"] {
   position: sticky;
   top: 0;
   z-index: 30;
-  background: linear-gradient(135deg, #0F172A 0%, #1E293B 100%);
-  color: #F8FAFC;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  background: linear-gradient(135deg, #2C1A10 0%, #4A2B18 65%, #6B3B1E 100%);
+  color: #FFFDF7;
+  border-bottom: 1px solid rgba(252, 211, 77, 0.22);
   padding: 12px 14px;
   padding-top: max(12px, env(safe-area-inset-top));
-  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.22);
+  box-shadow: 0 4px 18px rgba(44, 26, 16, 0.25);
   width: 100%;
   box-sizing: border-box;
 }
@@ -1687,13 +1707,14 @@ input[type="password"] {
 .dash-brand-sub {
   margin: 0;
   font-size: 0.78rem;
-  color: #CBD5E1;
+  color: #FDE68A;
+  opacity: 0.9;
 }
 
 .btn-dash-back {
   text-decoration: none;
   background: #F59E0B;
-  color: #0F172A;
+  color: #2C1A10;
   border-color: #F59E0B;
   font-weight: 800;
   white-space: nowrap;
@@ -1718,8 +1739,8 @@ input[type="password"] {
 
 .dash-rate-bar {
   background: #FFFFFF;
-  border: 1px solid #E2E8F0;
-  border-left: 5px solid #B45309;
+  border: 1px solid var(--border);
+  border-left: 5px solid var(--primary);
   border-radius: 16px;
   padding: 14px;
   display: flex;
@@ -1727,7 +1748,7 @@ input[type="password"] {
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
+  box-shadow: var(--shadow);
   min-width: 0;
 }
 
@@ -2043,7 +2064,157 @@ input[type="password"] {
 .dash-footer-note {
   text-align: center;
   font-size: 0.78rem;
-  color: #64748B;
+  color: var(--text-muted);
   padding: 6px 12px;
+}
+
+/* ==================== FARM HERO BANNERS & TABULAR NUMBERS ==================== */
+.prod-hero-banner,
+.order-hero-banner {
+  position: relative;
+  border-radius: 20px;
+  overflow: hidden;
+  border: 1px solid rgba(180, 83, 9, 0.2);
+  box-shadow: 0 10px 26px rgba(44, 26, 16, 0.14);
+  background: #2C1A10;
+  color: #FFFDF7;
+}
+
+.order-hero-wrap {
+  max-width: 860px;
+  margin: 14px auto 0;
+  padding: 0 12px;
+}
+
+.order-hero-banner {
+  min-height: 122px;
+  display: flex;
+  align-items: flex-end;
+}
+
+.prod-hero-banner {
+  min-height: 126px;
+}
+
+.hero-banner-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 62%;
+  display: block;
+}
+
+.hero-banner-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(28, 18, 12, 0.28) 0%,
+    rgba(28, 18, 12, 0.56) 52%,
+    rgba(28, 18, 12, 0.84) 100%
+  );
+  pointer-events: none;
+}
+
+.hero-banner-content,
+.prod-hero-content {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hero-banner-content {
+  gap: 2px;
+}
+
+.hero-banner-content strong,
+.prod-hero-head strong {
+  font-size: 1.06rem;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  color: #FFFDF7;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
+}
+
+.prod-hero-head {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.hero-kicker {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #FDE68A;
+}
+
+.prod-hero-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (min-width: 560px) {
+  .prod-hero-banner {
+    min-height: 138px;
+  }
+  .prod-hero-stats {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.prod-hero-stat {
+  background: rgba(255, 253, 247, 0.14);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 253, 247, 0.22);
+  border-radius: 12px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.prod-hero-stat span {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: rgba(255, 253, 247, 0.85);
+}
+
+.prod-hero-stat strong {
+  font-size: 0.94rem;
+  font-weight: 800;
+  color: #FFFFFF;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Crisp tabular numerals for all financial & stock metrics */
+.stock-main,
+.stock-sub,
+.stock-eggs,
+.kpi-mini strong,
+.fin-value,
+.aging-amount,
+.debtor-amount-row,
+.data-table td,
+.data-table th,
+.dash-kpi-value,
+.dash-kpi-sub,
+.prod-hero-stat strong,
+.badge,
+.egg-badge,
+.pill-badge {
+  font-variant-numeric: tabular-nums;
 }
 

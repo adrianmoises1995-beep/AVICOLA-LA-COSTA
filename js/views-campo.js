@@ -116,8 +116,41 @@ export function renderProduccionView(container, state, uiState) {
     .slice(0, 12);
 
   const todaySummary = dailySummaries.find((d) => d.fecha === todayISO);
+  const heroPostura = todaySummary && Number(todaySummary.posturaPct) > 0
+    ? `${todaySummary.posturaPct.toFixed(1)}%`
+    : '—';
+  const heroTasa = Number(settings.tasaBCV) > 0 ? formatRate(settings.tasaBCV) : '—';
 
   container.innerHTML = `
+    <section class="prod-hero-banner" aria-label="Resumen rápido de la granja">
+      <img src="./assets/farm-hero.jpg" alt="${escapeHtml(settings.nombreGranja || 'Granja Avícola La Costa')}" class="hero-banner-img" />
+      <div class="hero-banner-scrim" aria-hidden="true"></div>
+      <div class="prod-hero-content">
+        <div class="prod-hero-head">
+          <span class="hero-kicker">Resumen del día</span>
+          <strong>${escapeHtml(settings.nombreGranja || 'Granja Avícola La Costa')}</strong>
+        </div>
+        <div class="prod-hero-stats">
+          <div class="prod-hero-stat">
+            <span>Aves</span>
+            <strong>${formatNumber(totalAves, 0)}</strong>
+          </div>
+          <div class="prod-hero-stat">
+            <span>Postura hoy</span>
+            <strong>${heroPostura}</strong>
+          </div>
+          <div class="prod-hero-stat">
+            <span>Stock</span>
+            <strong>${formatNumber(inv.totalDisponibleCartones, 1)} cart.</strong>
+          </div>
+          <div class="prod-hero-stat">
+            <span>Tasa BCV</span>
+            <strong>${escapeHtml(heroTasa)}</strong>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="section-block">
       <div class="section-head">
         <div>

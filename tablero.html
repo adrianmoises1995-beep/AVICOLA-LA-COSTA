@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#0F172A" />
+  <meta name="theme-color" content="#3B2314" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="description" content="Tablero ejecutivo interactivo de Granja Avícola La Costa: inventario USD/Bs, cobranzas históricas por tasa, insumos, rentabilidad y punto de equilibrio." />
   <title>Tablero Ejecutivo — Granja Avícola La Costa</title>
@@ -22,7 +22,18 @@
   <header class="dash-header">
     <div class="dash-header-inner">
       <div class="brand">
-        <span class="brand-logo" aria-hidden="true">📈</span>
+        <span class="brand-logo brand-logo-emblem" aria-hidden="true">
+          <svg viewBox="0 0 512 512" width="100%" height="100%">
+            <defs>
+              <linearGradient id="dashEggGrad" x1="0" y1="0" x2="0.4" y2="1">
+                <stop offset="0%" stop-color="#FFFDF7"/>
+                <stop offset="100%" stop-color="#FDE68A"/>
+              </linearGradient>
+            </defs>
+            <path d="M256 98c-58 0-112 96-112 184 0 74 48 124 112 124s112-50 112-124c0-88-54-184-112-184z" fill="url(#dashEggGrad)" stroke="#FBBF24" stroke-width="14"/>
+            <ellipse cx="220" cy="205" rx="22" ry="38" transform="rotate(-18 220 205)" fill="#FFFFFF" opacity="0.78"/>
+          </svg>
+        </span>
         <div>
           <h1 id="dash-farm-name">Tablero Ejecutivo — Avícola La Costa</h1>
           <p id="dash-farm-sub" class="dash-brand-sub">Panel gerencial interactivo en tiempo real</p>

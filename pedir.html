@@ -15,7 +15,18 @@
   <header class="app-header">
     <div class="header-top">
       <div class="brand">
-        <span class="brand-logo" aria-hidden="true">🥚</span>
+        <span class="brand-logo brand-logo-emblem" aria-hidden="true">
+          <svg viewBox="0 0 512 512" width="100%" height="100%">
+            <defs>
+              <linearGradient id="pedEggGrad" x1="0" y1="0" x2="0.4" y2="1">
+                <stop offset="0%" stop-color="#FFFDF7"/>
+                <stop offset="100%" stop-color="#FDE68A"/>
+              </linearGradient>
+            </defs>
+            <path d="M256 98c-58 0-112 96-112 184 0 74 48 124 112 124s112-50 112-124c0-88-54-184-112-184z" fill="url(#pedEggGrad)" stroke="#FBBF24" stroke-width="14"/>
+            <ellipse cx="220" cy="205" rx="22" ry="38" transform="rotate(-18 220 205)" fill="#FFFFFF" opacity="0.78"/>
+          </svg>
+        </span>
         <div>
           <h1 id="order-farm-name">Granja Avícola La Costa</h1>
           <p id="order-farm-sub" class="brand-sub">Catálogo en vivo y pedidos directos</p>
@@ -27,7 +38,18 @@
     </div>
   </header>
 
-  <main id="order-main" class="main-content" style="padding-bottom:32px;">
+  <section class="order-hero-wrap" aria-label="Bienvenida">
+    <div class="order-hero-banner">
+      <img src="./assets/farm-hero.jpg" alt="Granja Avícola La Costa" class="hero-banner-img" />
+      <div class="hero-banner-scrim" aria-hidden="true"></div>
+      <div class="hero-banner-content">
+        <span class="hero-kicker">Huevos frescos · Calidad garantizada</span>
+        <strong>Directo de nuestra granja a tu mesa</strong>
+      </div>
+    </div>
+  </section>
+
+  <main id="order-main" class="main-content" style="padding-top:4px;padding-bottom:32px;">
     <section class="card">
       <p class="empty-state">Cargando disponibilidad en tiempo real...</p>
     </section>
