@@ -1175,28 +1175,113 @@ body.is-locked .dash-main {
 }
 
 .auth-wrap {
+  position: relative;
   min-height: 100vh;
   min-height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 20px 14px;
-  background: linear-gradient(160deg, #FFFBF2 0%, #F5EFE6 100%);
+  overflow: hidden;
+  background: linear-gradient(160deg, #FFF8EB 0%, #EFE6D5 100%);
+}
+
+.auth-wrap::before {
+  content: '';
+  position: absolute;
+  inset: -24px;
+  background:
+    linear-gradient(180deg, rgba(255, 250, 240, 0.72) 0%, rgba(245, 236, 220, 0.86) 100%),
+    url('../assets/farm-hero.jpg') center / cover no-repeat;
+  filter: blur(12px) saturate(1.1);
+  transform: scale(1.04);
+  z-index: 0;
 }
 
 .auth-card {
+  position: relative;
+  z-index: 1;
   width: 100%;
-  max-width: 410px;
+  max-width: 416px;
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 20px;
-  padding: 24px 18px;
-  box-shadow: 0 14px 36px rgba(31, 41, 55, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 24px;
+  padding: 0;
+  overflow: hidden;
+  box-shadow: 0 22px 48px rgba(28, 25, 23, 0.18), 0 4px 12px rgba(180, 83, 9, 0.08);
+}
+
+.auth-hero {
+  position: relative;
+  width: 100%;
+  height: 192px;
+  background: #3B2F23;
+  overflow: hidden;
+}
+
+.auth-hero-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 62%;
+  display: block;
+}
+
+.auth-hero-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(28, 25, 23, 0.08) 0%,
+    rgba(28, 25, 23, 0.04) 48%,
+    rgba(28, 25, 23, 0.42) 100%
+  );
+  pointer-events: none;
+}
+
+.auth-hero-pill {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: #FFFDF7;
+  background: rgba(28, 25, 23, 0.56);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.auth-card-body {
+  padding: 0 20px 24px;
 }
 
 .auth-brand {
   text-align: center;
   margin-bottom: 18px;
+}
+
+.auth-logo-badge {
+  position: relative;
+  z-index: 2;
+  width: 66px;
+  height: 66px;
+  margin: -33px auto 10px;
+  border-radius: 19px;
+  border: 3px solid #FFFFFF;
+  background: linear-gradient(180deg, #D97706 0%, #B45309 100%);
+  box-shadow: 0 8px 20px rgba(180, 83, 9, 0.30);
+  overflow: hidden;
+  display: block;
+}
+
+.auth-logo-badge img {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
 .auth-logo {
@@ -1212,9 +1297,24 @@ body.is-locked .dash-main {
 
 .auth-brand h1 {
   margin: 0;
-  font-size: 1.25rem;
+  font-size: 1.28rem;
   font-weight: 900;
+  letter-spacing: -0.02em;
   color: var(--text);
+}
+
+.auth-brand .muted {
+  margin-top: 4px;
+  font-size: 0.86rem;
+}
+
+@media (max-width: 420px) {
+  .auth-hero {
+    height: 176px;
+  }
+  .auth-card-body {
+    padding: 0 18px 22px;
+  }
 }
 
 .auth-error {

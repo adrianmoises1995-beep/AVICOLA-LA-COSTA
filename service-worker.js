@@ -1,4 +1,4 @@
-const CACHE_NAME = 'avicola-la-costa-v1.21.4';
+const CACHE_NAME = 'avicola-la-costa-v1.21.5';
 
 const APP_SHELL = [
   './',
@@ -26,6 +26,7 @@ const APP_SHELL = [
   './js/dashboard-app.js',
   './js/views-config.js',
   './js/app.js',
+  './assets/farm-hero.jpg',
   './assets/icons/icon.svg',
   './assets/icons/icon-192.png',
   './assets/icons/icon-512.png',

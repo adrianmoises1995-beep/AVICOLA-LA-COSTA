@@ -63,44 +63,62 @@ export async function renderAuthScreen(state, onUnlocked, errorMsg = '') {
     root.innerHTML = `
       <div class="auth-wrap">
         <div class="auth-card">
-          <div class="auth-brand">
-            <div class="auth-logo">🥚</div>
-            <h1>${escapeHtml(farmName)}</h1>
-            <p class="muted">Configura tu contraseña de acceso (primera vez)</p>
+          <div class="auth-hero">
+            <img src="./assets/farm-hero.jpg" alt="${escapeHtml(farmName)}" class="auth-hero-img" />
+            <div class="auth-hero-scrim" aria-hidden="true"></div>
+            <span class="auth-hero-pill">Configuración inicial</span>
           </div>
-
-          ${errorMsg ? `<div class="auth-error">${escapeHtml(errorMsg)}</div>` : ''}
-
-          <form id="auth-setup-form" class="auth-form">
-            <label class="field">
-              <span>Crea una contraseña (mínimo 4 caracteres)</span>
-              <div class="pass-input-wrap">
-                <input type="password" id="auth-new-pass" minlength="4" autocomplete="new-password" placeholder="Escribe tu contraseña" required />
-                <button type="button" class="btn-eye" data-toggle-pass="auth-new-pass" aria-label="Ver contraseña">👁️</button>
+          <div class="auth-card-body">
+            <div class="auth-brand">
+              <div class="auth-logo-badge" aria-hidden="true">
+                <svg viewBox="0 0 512 512" width="100%" height="100%">
+                  <defs>
+                    <linearGradient id="authEggGrad1" x1="0" y1="0" x2="0.4" y2="1">
+                      <stop offset="0%" stop-color="#FFFDF7"/>
+                      <stop offset="100%" stop-color="#FDE68A"/>
+                    </linearGradient>
+                  </defs>
+                  <path d="M256 98c-58 0-112 96-112 184 0 74 48 124 112 124s112-50 112-124c0-88-54-184-112-184z" fill="url(#authEggGrad1)" stroke="#FBBF24" stroke-width="14"/>
+                  <ellipse cx="220" cy="205" rx="22" ry="38" transform="rotate(-18 220 205)" fill="#FFFFFF" opacity="0.78"/>
+                </svg>
               </div>
-            </label>
+              <h1>${escapeHtml(farmName)}</h1>
+              <p class="muted">Configura tu contraseña de acceso (primera vez)</p>
+            </div>
 
-            <label class="field">
-              <span>Confirma la contraseña</span>
-              <div class="pass-input-wrap">
-                <input type="password" id="auth-confirm-pass" minlength="4" autocomplete="new-password" placeholder="Repite tu contraseña" required />
-                <button type="button" class="btn-eye" data-toggle-pass="auth-confirm-pass" aria-label="Ver contraseña">👁️</button>
-              </div>
-            </label>
+            ${errorMsg ? `<div class="auth-error">${escapeHtml(errorMsg)}</div>` : ''}
 
-            ${bioCap.supported ? `
-              <label class="auth-check">
-                <input type="checkbox" id="auth-enable-bio" checked />
-                <span>👆 Activar también ingreso con <strong>huella dactilar</strong> en este teléfono</span>
+            <form id="auth-setup-form" class="auth-form">
+              <label class="field">
+                <span>Crea una contraseña (mínimo 4 caracteres)</span>
+                <div class="pass-input-wrap">
+                  <input type="password" id="auth-new-pass" minlength="4" autocomplete="new-password" placeholder="Escribe tu contraseña" required />
+                  <button type="button" class="btn-eye" data-toggle-pass="auth-new-pass" aria-label="Ver contraseña">👁️</button>
+                </div>
               </label>
-            ` : `
-              <p class="muted small">ℹ️ Ingreso biométrico disponible al abrir el enlace seguro HTTPS en tu celular.</p>
-            `}
 
-            <button type="submit" class="btn btn-primary btn-lg btn-block">
-              🔐 Guardar Contraseña y Entrar
-            </button>
-          </form>
+              <label class="field">
+                <span>Confirma la contraseña</span>
+                <div class="pass-input-wrap">
+                  <input type="password" id="auth-confirm-pass" minlength="4" autocomplete="new-password" placeholder="Repite tu contraseña" required />
+                  <button type="button" class="btn-eye" data-toggle-pass="auth-confirm-pass" aria-label="Ver contraseña">👁️</button>
+                </div>
+              </label>
+
+              ${bioCap.supported ? `
+                <label class="auth-check">
+                  <input type="checkbox" id="auth-enable-bio" checked />
+                  <span>👆 Activar también ingreso con <strong>huella dactilar</strong> en este teléfono</span>
+                </label>
+              ` : `
+                <p class="muted small">ℹ️ Ingreso biométrico disponible al abrir el enlace seguro HTTPS en tu celular.</p>
+              `}
+
+              <button type="submit" class="btn btn-primary btn-lg btn-block">
+                🔐 Guardar Contraseña y Entrar
+              </button>
+            </form>
+          </div>
         </div>
       </div>
     `;
@@ -149,41 +167,59 @@ export async function renderAuthScreen(state, onUnlocked, errorMsg = '') {
   root.innerHTML = `
     <div class="auth-wrap">
       <div class="auth-card">
-        <div class="auth-brand">
-          <div class="auth-logo">🔒</div>
-          <h1>${escapeHtml(farmName)}</h1>
-          <p class="muted">Acceso privado — Ingresa para continuar</p>
+        <div class="auth-hero">
+          <img src="./assets/farm-hero.jpg" alt="${escapeHtml(farmName)}" class="auth-hero-img" />
+          <div class="auth-hero-scrim" aria-hidden="true"></div>
+          <span class="auth-hero-pill">🔒 Acceso privado</span>
         </div>
-
-        ${errorMsg ? `<div class="auth-error">${escapeHtml(errorMsg)}</div>` : ''}
-
-        ${hasBio ? `
-          <button type="button" id="btn-auth-biometric" class="btn btn-bio btn-lg btn-block">
-            👆 Ingresar con Huella Dactilar
-          </button>
-          <div class="auth-divider"><span>o con tu contraseña</span></div>
-        ` : ''}
-
-        <form id="auth-login-form" class="auth-form">
-          <label class="field">
-            <span>Contraseña</span>
-            <div class="pass-input-wrap">
-              <input type="password" id="auth-pass" autocomplete="current-password" placeholder="Ingresa tu contraseña" required />
-              <button type="button" class="btn-eye" data-toggle-pass="auth-pass" aria-label="Ver contraseña">👁️</button>
+        <div class="auth-card-body">
+          <div class="auth-brand">
+            <div class="auth-logo-badge" aria-hidden="true">
+              <svg viewBox="0 0 512 512" width="100%" height="100%">
+                <defs>
+                  <linearGradient id="authEggGrad2" x1="0" y1="0" x2="0.4" y2="1">
+                    <stop offset="0%" stop-color="#FFFDF7"/>
+                    <stop offset="100%" stop-color="#FDE68A"/>
+                  </linearGradient>
+                </defs>
+                <path d="M256 98c-58 0-112 96-112 184 0 74 48 124 112 124s112-50 112-124c0-88-54-184-112-184z" fill="url(#authEggGrad2)" stroke="#FBBF24" stroke-width="14"/>
+                <ellipse cx="220" cy="205" rx="22" ry="38" transform="rotate(-18 220 205)" fill="#FFFFFF" opacity="0.78"/>
+              </svg>
             </div>
-          </label>
+            <h1>${escapeHtml(farmName)}</h1>
+            <p class="muted">Gestión avícola en tiempo real</p>
+          </div>
 
-          ${bioCap.supported && !hasBio ? `
-            <label class="auth-check">
-              <input type="checkbox" id="auth-enroll-bio-login" />
-              <span>👆 Activar <strong>huella dactilar</strong> en este teléfono para futuros ingresos</span>
-            </label>
+          ${errorMsg ? `<div class="auth-error">${escapeHtml(errorMsg)}</div>` : ''}
+
+          ${hasBio ? `
+            <button type="button" id="btn-auth-biometric" class="btn btn-bio btn-lg btn-block">
+              👆 Ingresar con Huella Dactilar
+            </button>
+            <div class="auth-divider"><span>o con tu contraseña</span></div>
           ` : ''}
 
-          <button type="submit" class="btn btn-primary btn-lg btn-block">
-            🔓 Ingresar
-          </button>
-        </form>
+          <form id="auth-login-form" class="auth-form">
+            <label class="field">
+              <span>Contraseña</span>
+              <div class="pass-input-wrap">
+                <input type="password" id="auth-pass" autocomplete="current-password" placeholder="Ingresa tu contraseña" required />
+                <button type="button" class="btn-eye" data-toggle-pass="auth-pass" aria-label="Ver contraseña">👁️</button>
+              </div>
+            </label>
+
+            ${bioCap.supported && !hasBio ? `
+              <label class="auth-check">
+                <input type="checkbox" id="auth-enroll-bio-login" />
+                <span>👆 Activar <strong>huella dactilar</strong> en este teléfono para futuros ingresos</span>
+              </label>
+            ` : ''}
+
+            <button type="submit" class="btn btn-primary btn-lg btn-block">
+              🔓 Ingresar
+            </button>
+          </form>
+        </div>
       </div>
     </div>
   `;
