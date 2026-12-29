@@ -9,9 +9,25 @@ import {
 const SYNC_API_URL = `/api/sync?farm=${encodeURIComponent(FARM_ID)}`;
 const CLOUD_POLL_INTERVAL_MS = 25000;
 const CLOUD_MIN_PULL_GAP_MS = 6000;
+const BCV_REFRESH_INTERVAL_MS = 30 * 60 * 1000;
+const BCV_RETRY_BACKOFF_MS = 2 * 60 * 1000;
 const MAX_AUDIT_LOGS = 200;
 const DEVICE_ACTOR_KEY = 'avicola_costa_actor_v1';
 const ROLE_STORAGE_KEY = 'avicola_leo_role_v1';
+
+export function getCaracasTodayISO(date = new Date()) {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Caracas',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(date);
+  } catch {
+    const ve = new Date(date.getTime() - 4 * 60 * 60 * 1000);
+    return ve.toISOString().slice(0, 10);
+  }
+}
 
 export function generatePayToken(byteLen = 18) {
   const bytes = new Uint8Array(byteLen);
@@ -205,6 +221,8 @@ export const DEFAULT_SETTINGS = {
   tasaBCV: 939.32,
   tasaBCVAuto: true,
   tasaBCVUpdatedAt: null,
+  tasaBCVDate: null,
+  tasaBCVCheckedAt: null,
   tasaBCVSource: null,
   galpones: [
     { id: 'galpon-1', nombre: 'Galpón Principal', aves: 220, avesIniciales: 220, raza: 'Ponedoras Rojas (Ciclo Alto)' }
@@ -375,6 +393,10 @@ class DataStore {
     this.cloudPushTimer = null;
     this.cloudSyncInFlight = null;
     this.lastCloudPullAt = 0;
+    this.bcvRefreshTimer = null;
+    this.bcvRefreshInFlight = null;
+    this.bcvLastAttemptAt = 0;
+    this.bcvListenersAttached = false;
     this.pendingFlags = {
       settings: false,
       productions: false,
@@ -486,7 +508,11 @@ class DataStore {
         this.syncStatus.online = true;
         this.notify();
         if (this.syncStatus.mode === 'cloud') {
-          this.syncNow({ force: true });
+          this.syncNow({ force: true }).finally(() => {
+            this.refreshBcvRate({ silent: true });
+          });
+        } else {
+          this.refreshBcvRate({ silent: true });
         }
       });
       window.addEventListener('offline', () => {
@@ -494,6 +520,7 @@ class DataStore {
         this.notify();
       });
     }
+    this.attachBcvListeners();
 
     if (!isFirebaseConfigured()) {
       await this.initCloudSync();
@@ -678,21 +705,46 @@ class DataStore {
     }
   }
 
-  attachCloudListeners() {
+  attachBcvListeners() {
+    if (this.bcvListenersAttached || typeof window === 'undefined') return;
+    this.bcvListenersAttached = true;
+
+    const triggerIfReady = () => {
+      if (!this.syncStatus.online) return;
+      if (this.syncStatus.mode === 'cloud') {
+        this.syncNow({ force: false }).finally(() => {
+          this.refreshBcvRate({ silent: true });
+        });
+      } else {
+        this.refreshBcvRate({ silent: true });
+      }
+    };
+
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible' && this.syncStatus.mode === 'cloud') {
-          this.syncNow({ force: false });
+        if (document.visibilityState === 'visible') {
+          triggerIfReady();
         }
       });
     }
+    window.addEventListener('focus', () => {
+      triggerIfReady();
+    });
+    if (this.bcvRefreshTimer) clearInterval(this.bcvRefreshTimer);
+    this.bcvRefreshTimer = setInterval(() => {
+      if (
+        this.syncStatus.online &&
+        (typeof document === 'undefined' || document.visibilityState === 'visible') &&
+        (isSessionUnlocked() || !getStoredAuth(this.state.settings))
+      ) {
+        this.refreshBcvRate({ silent: true });
+      }
+    }, BCV_REFRESH_INTERVAL_MS);
+  }
+
+  attachCloudListeners() {
+    if (this.cloudSyncTimer) clearInterval(this.cloudSyncTimer);
     if (typeof window !== 'undefined') {
-      window.addEventListener('focus', () => {
-        if (this.syncStatus.mode === 'cloud') {
-          this.syncNow({ force: false });
-        }
-      });
-      if (this.cloudSyncTimer) clearInterval(this.cloudSyncTimer);
       this.cloudSyncTimer = setInterval(() => {
         if (
           this.syncStatus.mode === 'cloud' &&
@@ -738,6 +790,16 @@ class DataStore {
     this.syncStatus.lastSyncedAt = new Date().toISOString();
     this.saveLocal();
     this.notify();
+
+    const todayVE = getCaracasTodayISO();
+    const s = this.state.settings;
+    if (
+      s?.tasaBCVAuto !== false &&
+      (s?.tasaBCVUpdatedAt !== todayVE || s?.tasaBCVDate !== todayVE) &&
+      (isSessionUnlocked() || !getStoredAuth(s))
+    ) {
+      setTimeout(() => this.refreshBcvRate({ silent: true }), 50);
+    }
   }
 
   queueCloudPush() {
@@ -911,7 +973,7 @@ class DataStore {
   async recordRateSnapshot(fecha, tasa, source = 'Manual') {
     const rate = Math.round((Number(tasa) || 0) * 100) / 100;
     if (!rate || rate <= 0) return null;
-    const day = String(fecha || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const day = String(fecha || getCaracasTodayISO()).slice(0, 10);
     if (!Array.isArray(this.state.rateHistory)) this.state.rateHistory = [];
     const existing = this.state.rateHistory.find(
       (r) => r.fecha === day && Math.abs((Number(r.tasa) || 0) - rate) < 0.01
@@ -951,7 +1013,7 @@ class DataStore {
 
     const nextRate = Number(merged.tasaBCV) || 0;
     if (nextRate > 0 && Math.abs(nextRate - prevRate) >= 0.01 && !opts.skipRateSnapshot) {
-      const rateDate = merged.tasaBCVUpdatedAt || new Date().toISOString().slice(0, 10);
+      const rateDate = merged.tasaBCVDate || merged.tasaBCVUpdatedAt || getCaracasTodayISO();
       await this.recordRateSnapshot(rateDate, nextRate, merged.tasaBCVSource || 'Manual');
     }
 
@@ -973,42 +1035,96 @@ class DataStore {
     if (typeof window === 'undefined' || !this.syncStatus.online) {
       return { ok: false, error: 'Sin conexión a internet' };
     }
-    const today = new Date().toISOString().slice(0, 10);
-    if (!force && this.state.settings?.tasaBCVAuto === false) {
+    if (this.bcvRefreshInFlight) {
+      return this.bcvRefreshInFlight;
+    }
+    const settings = this.state.settings || {};
+    if (!force && settings.tasaBCVAuto === false) {
       return { ok: false, skipped: true };
     }
-    if (!force && this.state.settings?.tasaBCVUpdatedAt === today) {
-      return { ok: true, rate: this.state.settings.tasaBCV, cached: true };
+    if (!force && this.syncStatus.mode === 'cloud' && !isSessionUnlocked() && getStoredAuth(settings)) {
+      return { ok: false, skipped: true };
     }
-    try {
-      const url = force ? '/api/bcv?force=1' : '/api/bcv';
-      const res = await fetch(url, { cache: 'no-store' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      const rate = Math.round((Number(json?.rate) || 0) * 100) / 100;
-      if (!rate || rate <= 0) throw new Error('Tasa inválida');
 
-      const prevRate = Number(this.state.settings?.tasaBCV) || 0;
-      const changed = Math.abs(rate - prevRate) >= 0.01;
-      await this.saveSettings(
-        {
-          ...this.state.settings,
-          tasaBCV: rate,
-          tasaBCVUpdatedAt: today,
-          tasaBCVSource: json.source || 'BCV'
-        },
-        {
-          skipRateSnapshot: true,
-          skipAudit: silent && !changed,
-          auditSummary: `Tasa BCV actualizada automáticamente: Bs. ${rate.toFixed(2)} (${json.source || 'BCV'})`
-        }
-      );
-      await this.recordRateSnapshot(json.date || today, rate, json.source || 'BCV');
-      return { ok: true, rate, source: json.source || 'BCV', date: json.date || today, changed };
-    } catch (err) {
-      if (!silent) console.warn('No se pudo actualizar tasa BCV:', err);
-      return { ok: false, error: err?.message || 'Error consultando BCV' };
+    const todayVE = getCaracasTodayISO();
+    const nowMs = Date.now();
+    const sameDayUpdated = settings.tasaBCVUpdatedAt === todayVE;
+    const sameDayRateDate = settings.tasaBCVDate === todayVE;
+    const checkedAtMs = Date.parse(settings.tasaBCVCheckedAt || '') || 0;
+    const checkedRecently = checkedAtMs > 0 && (nowMs - checkedAtMs) < BCV_REFRESH_INTERVAL_MS;
+    const attemptedRecently = this.bcvLastAttemptAt > 0 && (nowMs - this.bcvLastAttemptAt) < BCV_RETRY_BACKOFF_MS;
+
+    if (!force) {
+      if (sameDayUpdated && checkedRecently) {
+        return { ok: true, rate: settings.tasaBCV, cached: true };
+      }
+      if (attemptedRecently) {
+        return { ok: true, rate: settings.tasaBCV, cached: true };
+      }
     }
+
+    const runRefresh = async () => {
+      this.bcvLastAttemptAt = Date.now();
+      try {
+        const bypassCache = force || !sameDayUpdated || !sameDayRateDate;
+        const url = bypassCache ? `/api/bcv?force=1&d=${encodeURIComponent(todayVE)}` : '/api/bcv';
+        const res = await fetch(url, { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        const rate = Math.round((Number(json?.rate) || 0) * 100) / 100;
+        if (!rate || rate <= 0) throw new Error('Tasa inválida');
+
+        const apiDate = String(json?.date || todayVE).slice(0, 10);
+        const source = json.source || 'BCV';
+        const nowIso = new Date().toISOString();
+        const curSettings = this.state.settings || {};
+        const prevRate = Number(curSettings.tasaBCV) || 0;
+        const changed = Math.abs(rate - prevRate) >= 0.01;
+        const metaChanged =
+          curSettings.tasaBCVUpdatedAt !== todayVE ||
+          curSettings.tasaBCVDate !== apiDate ||
+          curSettings.tasaBCVSource !== source;
+
+        if (!changed && !metaChanged) {
+          this.state.settings = { ...curSettings, tasaBCVCheckedAt: nowIso };
+          this.saveLocal();
+          return { ok: true, rate, source, date: apiDate, changed: false, unchanged: true };
+        }
+
+        await this.saveSettings(
+          {
+            ...curSettings,
+            tasaBCV: rate,
+            tasaBCVUpdatedAt: todayVE,
+            tasaBCVDate: apiDate,
+            tasaBCVCheckedAt: nowIso,
+            tasaBCVSource: source
+          },
+          {
+            skipRateSnapshot: true,
+            skipAudit: silent && !changed,
+            auditSummary: `Tasa BCV actualizada automáticamente: Bs. ${rate.toFixed(2)} (${source})`
+          }
+        );
+        await this.recordRateSnapshot(apiDate, rate, source);
+        if (changed && this.syncStatus.mode === 'cloud') {
+          if (this.cloudPushTimer) {
+            clearTimeout(this.cloudPushTimer);
+            this.cloudPushTimer = null;
+          }
+          await this.syncNow({ force: true });
+        }
+        return { ok: true, rate, source, date: apiDate, changed };
+      } catch (err) {
+        if (!silent) console.warn('No se pudo actualizar tasa BCV:', err);
+        return { ok: false, error: err?.message || 'Error consultando BCV' };
+      } finally {
+        this.bcvRefreshInFlight = null;
+      }
+    };
+
+    this.bcvRefreshInFlight = runRefresh();
+    return this.bcvRefreshInFlight;
   }
 
   async saveDoc(colName, item) {

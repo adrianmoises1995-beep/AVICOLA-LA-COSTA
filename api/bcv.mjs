@@ -1,4 +1,27 @@
-function jsonResponse(payload, status = 200, cacheControl = 'public, s-maxage=3600, stale-while-revalidate=7200') {
+function getCaracasTodayISO(date = new Date()) {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Caracas',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(date);
+  } catch {
+    const ve = new Date(date.getTime() - 4 * 60 * 60 * 1000);
+    return ve.toISOString().slice(0, 10);
+  }
+}
+
+function normalizeIsoDateToCaracas(rawDate) {
+  if (!rawDate) return getCaracasTodayISO();
+  const str = String(rawDate).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+  const parsed = new Date(str);
+  if (!Number.isNaN(parsed.getTime())) return getCaracasTodayISO(parsed);
+  return str.slice(0, 10);
+}
+
+function jsonResponse(payload, status = 200, cacheControl = 'public, s-maxage=900, stale-while-revalidate=300') {
   return new Response(JSON.stringify(payload), {
     status,
     headers: {
@@ -8,7 +31,7 @@ function jsonResponse(payload, status = 200, cacheControl = 'public, s-maxage=36
   });
 }
 
-async function fetchWithTimeout(url, options = {}, timeoutMs = 4000) {
+async function fetchWithTimeout(url, options = {}, timeoutMs = 4500) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -37,7 +60,7 @@ async function fetchFromBcvOfficial() {
         Accept: 'text/html'
       }
     },
-    3000
+    3500
   );
   if (!res.ok) throw new Error(`BCV HTTP ${res.status}`);
   const html = await res.text();
@@ -46,7 +69,7 @@ async function fetchFromBcvOfficial() {
   return {
     rate,
     source: 'bcv.org.ve',
-    date: new Date().toISOString().slice(0, 10)
+    date: getCaracasTodayISO()
   };
 }
 
@@ -63,7 +86,7 @@ async function fetchFromDolarApi() {
   return {
     rate,
     source: 've.dolarapi.com (BCV Oficial)',
-    date: (data?.fechaActualizacion || new Date().toISOString()).slice(0, 10)
+    date: normalizeIsoDateToCaracas(data?.fechaActualizacion)
   };
 }
 
@@ -72,20 +95,20 @@ export async function GET(request) {
   const force = url.searchParams.get('force') === '1';
   const cacheHeader = force
     ? 'no-store, no-cache, must-revalidate'
-    : 'public, s-maxage=3600, stale-while-revalidate=7200';
+    : 'public, s-maxage=900, stale-while-revalidate=300';
 
   try {
-    const official = await fetchFromBcvOfficial();
-    return jsonResponse({ ok: true, ...official, fetchedAt: new Date().toISOString() }, 200, cacheHeader);
-  } catch (errBcv) {
+    const mirror = await fetchFromDolarApi();
+    return jsonResponse({ ok: true, ...mirror, fetchedAt: new Date().toISOString() }, 200, cacheHeader);
+  } catch (errMirror) {
     try {
-      const mirror = await fetchFromDolarApi();
-      return jsonResponse({ ok: true, ...mirror, fetchedAt: new Date().toISOString() }, 200, cacheHeader);
-    } catch (errMirror) {
+      const official = await fetchFromBcvOfficial();
+      return jsonResponse({ ok: true, ...official, fetchedAt: new Date().toISOString() }, 200, cacheHeader);
+    } catch (errBcv) {
       return jsonResponse(
         {
           ok: false,
-          error: `No se pudo consultar tasa BCV (${errBcv?.message || ''}; ${errMirror?.message || ''})`
+          error: `No se pudo consultar tasa BCV (${errMirror?.message || ''}; ${errBcv?.message || ''})`
         },
         502,
         'no-store'

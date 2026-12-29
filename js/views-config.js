@@ -5,7 +5,8 @@ import {
   generateId,
   getSavedDeviceName,
   setSavedDeviceName,
-  getCurrentActorInfo
+  getCurrentActorInfo,
+  getCaracasTodayISO
 } from './store.js';
 import { getSortedAuditLogs, renderAuditListHtml, openAuditModal } from './audit-ui.js';
 import { FARM_ID, isFirebaseConfigured } from './firebase-config.js';
@@ -81,7 +82,7 @@ export function renderConfigView(container, state) {
         ${syncStatus.mode === 'cloud' ? `
           <button type="button" class="btn btn-primary" id="btn-cloud-sync-now">🔄 Sincronizar Ahora</button>
         ` : ''}
-        <button type="button" class="btn btn-secondary" id="btn-refresh-app">📲 Actualizar App (v1.20.2)</button>
+        <button type="button" class="btn btn-secondary" id="btn-refresh-app">📲 Actualizar App (v1.20.3)</button>
         <button type="button" class="btn btn-secondary" id="btn-fb-guide">📖 Guía Firebase (Opcional)</button>
         ${syncStatus.mode === 'firebase' && store.hasLocalOnlyData() ? `
           <button type="button" class="btn btn-secondary" id="btn-push-local">☁️ Subir datos locales a Firebase</button>
@@ -219,7 +220,7 @@ export function renderConfigView(container, state) {
             <input type="number" id="cfg-tasa-bcv" min="0.01" step="any" inputmode="decimal" value="${Number(settings.tasaBCV) || 939.32}" required />
             <label class="small muted mt-xs" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
               <input type="checkbox" id="cfg-tasa-bcv-auto" ${settings.tasaBCVAuto !== false ? 'checked' : ''} />
-              <span>Actualizar tasa BCV automáticamente cada día${settings.tasaBCVUpdatedAt ? ` (${escapeHtml(settings.tasaBCVUpdatedAt)})` : ''}</span>
+              <span>Actualizar tasa BCV automáticamente cada día${settings.tasaBCVDate || settings.tasaBCVUpdatedAt ? ` (${escapeHtml(settings.tasaBCVDate || settings.tasaBCVUpdatedAt)}${settings.tasaBCVSource ? ` · ${escapeHtml(settings.tasaBCVSource)}` : ''})` : ''}</span>
             </label>
           </div>
         </div>
@@ -362,7 +363,7 @@ export function renderConfigView(container, state) {
       // ignore
     }
     const url = new URL(window.location.href);
-    url.searchParams.set('v', '1.20.2');
+    url.searchParams.set('v', '1.20.3');
     url.searchParams.set('t', String(Date.now()));
     window.location.replace(url.toString());
   });
@@ -457,13 +458,27 @@ export function renderConfigView(container, state) {
     }
 
     const latestSettings = store.getSnapshot().settings;
+    const nextTasaBCV = Math.round(
+      Math.max(0.01, Number(String(container.querySelector('#cfg-tasa-bcv').value).replace(',', '.')) || DEFAULT_SETTINGS.tasaBCV) * 100
+    ) / 100;
+    const prevTasaBCV = Math.round((Number(latestSettings.tasaBCV) || 0) * 100) / 100;
+    const tasaChangedManually = Math.abs(nextTasaBCV - prevTasaBCV) >= 0.01;
+    const todayVE = getCaracasTodayISO();
     const updated = {
       ...latestSettings,
       nombreGranja: container.querySelector('#cfg-nombre-granja').value.trim() || 'Granja Avícola La Costa',
       moneda: container.querySelector('#cfg-moneda').value.trim() || '$',
       decimales: container.querySelector('#cfg-decimales').value,
-      tasaBCV: Math.max(0.01, Number(String(container.querySelector('#cfg-tasa-bcv').value).replace(',', '.')) || DEFAULT_SETTINGS.tasaBCV),
+      tasaBCV: nextTasaBCV,
       tasaBCVAuto: Boolean(container.querySelector('#cfg-tasa-bcv-auto')?.checked),
+      ...(tasaChangedManually
+        ? {
+            tasaBCVUpdatedAt: todayVE,
+            tasaBCVDate: todayVE,
+            tasaBCVCheckedAt: new Date().toISOString(),
+            tasaBCVSource: 'Manual'
+          }
+        : {}),
       galpones: readGalponRows(),
       equivalencias: {
         huevosPorCarton: Math.max(1, Number(container.querySelector('#cfg-huevos-carton').value) || 30),
