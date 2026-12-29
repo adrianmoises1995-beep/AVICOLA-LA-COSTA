@@ -54,6 +54,7 @@ html, body {
   max-width: 860px;
   margin: 0 auto;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -63,6 +64,11 @@ html, body {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.brand > div {
   min-width: 0;
 }
 
@@ -103,6 +109,20 @@ html, body {
   gap: 6px;
   flex-wrap: wrap;
   justify-content: flex-end;
+}
+
+@media (max-width: 639px) {
+  .header-top {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .brand {
+    flex: 0 0 auto;
+  }
+  .header-actions {
+    justify-content: flex-start;
+  }
 }
 
 .sync-badge {

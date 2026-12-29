@@ -8,7 +8,6 @@ import {
   calculateCashFlow,
   calculateBreakEven,
   calculateRateLinesReport,
-  calculateCajaSummary,
   getDebtAgingInfo,
   getDebtorAgingSummary,
   getAgingSummaryBuckets,
@@ -1637,8 +1636,6 @@ export function renderFinanzasView(container, state, uiState) {
   const cf = calculateCashFlow(state, uiState.finPeriodType, uiState.finAnchorDate);
   const be = calculateBreakEven(state);
   const rateReport = calculateRateLinesReport(state);
-  if (!uiState.cajaPeriod) uiState.cajaPeriod = 'dia';
-  const caja = calculateCajaSummary(state, uiState.cajaPeriod, todayISO);
   const agingSummary = getAgingSummaryBuckets(state.sales || [], todayISO);
   if (!uiState.rateReportView) uiState.rateReportView = 'fecha'; // 'fecha' | 'tasa'
 
@@ -1720,60 +1717,6 @@ export function renderFinanzasView(container, state, uiState) {
           <small>${settings.tasaBCV ? `${formatBs(cf.utilidadNetaReal, settings.tasaBCV)} · ` : ''}Cobrado − Invertido (${cf.margenNeto.toFixed(1)}% margen)</small>
         </div>
       </div>
-    </section>
-
-    <section class="card">
-      <div class="card-head">
-        <div>
-          <h3>🧮 Cierre de Caja por Método de Pago</h3>
-          <p class="muted small">${escapeHtml(caja.period.label)} · Cuadra banco vs. efectivo</p>
-        </div>
-        <div class="segmented-pills three-cols" style="min-width:190px;">
-          <button type="button" class="seg-btn ${uiState.cajaPeriod === 'dia' ? 'active' : ''}" data-caja-period="dia"><strong>Hoy</strong></button>
-          <button type="button" class="seg-btn ${uiState.cajaPeriod === 'semana' ? 'active' : ''}" data-caja-period="semana"><strong>Sem.</strong></button>
-          <button type="button" class="seg-btn ${uiState.cajaPeriod === 'mes' ? 'active' : ''}" data-caja-period="mes"><strong>Mes</strong></button>
-        </div>
-      </div>
-      <div class="kpi-strip-2 mb-xs">
-        <div class="kpi-mini kpi-green">
-          <span class="muted small">Entradas − Salidas</span>
-          <strong>${formatMoney(caja.netoUsd, settings)}</strong>
-          <small>Cobrado: ${formatMoney(caja.totalIngresosUsd, settings)} · Pagado: ${formatMoney(caja.totalEgresosUsd, settings)}</small>
-        </div>
-        <div class="kpi-mini">
-          <span class="muted small">Neto en Bs. (hist.)</span>
-          <strong>${formatBsAmount(caja.netoBs)}</strong>
-          <small>${caja.totalPorPagar > 0 ? `Por pagar: ${formatMoney(caja.totalPorPagar, settings)}` : 'Sin deudas a proveedores'}</small>
-        </div>
-      </div>
-      ${caja.byMethod.length === 0 ? `
-        <p class="muted small">Sin movimientos de caja en este corte.</p>
-      ` : `
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Método</th>
-                <th class="text-right">Ingresos</th>
-                <th class="text-right">Egresos</th>
-                <th class="text-right">Neto USD</th>
-                <th class="text-right">Neto Bs.</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${caja.byMethod.map((b) => `
-                <tr>
-                  <td><strong>${escapeHtml(b.metodo)}</strong> <small class="muted">(${b.count})</small></td>
-                  <td class="text-right text-green small">${formatMoney(b.ingresosUsd, settings)}</td>
-                  <td class="text-right text-red small">${formatMoney(b.egresosUsd, settings)}</td>
-                  <td class="text-right ${b.netoUsd >= 0 ? 'text-green' : 'text-red'}"><strong>${formatMoney(b.netoUsd, settings)}</strong></td>
-                  <td class="text-right small">${formatBsAmount(b.netoBs)}</td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
-        </div>
-      `}
     </section>
 
     ${cf.deudores.length > 0 ? `
@@ -2172,13 +2115,6 @@ export function renderFinanzasView(container, state, uiState) {
         const liveSale = snap.sales.find((s) => s.id === firstPending.id) || firstPending;
         openCollectPaymentModal(liveSale, snap);
       }
-    });
-  });
-
-  container.querySelectorAll('[data-caja-period]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      uiState.cajaPeriod = btn.dataset.cajaPeriod;
-      renderFinanzasView(container, store.getSnapshot(), uiState);
     });
   });
 
