@@ -43,7 +43,8 @@ import {
   openCreateGalponModal,
   openEditGalponModal,
   unifyGalpones,
-  openMortalityModal
+  openMortalityModal,
+  openSanidadModal
 } from './galpon-modals.js';
 import { escapeHtml, formatMoney, formatBs, formatBsAmount, formatRate, formatNumber, showToast, openModal, closeModal } from './ui-helpers.js';
 
@@ -942,6 +943,26 @@ export function renderProduccionView(container, state, uiState) {
         }
         await store.deleteProduction(btn.dataset.delProd);
         showToast('Registro de producción eliminado');
+      }
+    });
+  });
+
+  container.querySelector('#btn-card-add-sanidad')?.addEventListener('click', () => {
+    openSanidadModal(store.getSnapshot(), uiState.prodGalponId);
+  });
+
+  container.querySelectorAll('[data-done-sanidad]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await store.markSanidadCompleted(btn.dataset.doneSanidad);
+      showToast('Recordatorio de sanidad completado');
+    });
+  });
+
+  container.querySelectorAll('[data-del-sanidad]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (confirm('¿Eliminar este registro sanitario?')) {
+        await store.deleteSanidadLog(btn.dataset.delSanidad);
+        showToast('Registro sanitario eliminado');
       }
     });
   });

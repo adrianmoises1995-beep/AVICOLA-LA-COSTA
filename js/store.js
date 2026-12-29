@@ -1663,6 +1663,22 @@ class DataStore {
     return saved;
   }
 
+  async markSanidadCompleted(id) {
+    const prev = (this.state.sanidadLogs || []).find((x) => x.id === id);
+    if (!prev) return null;
+    const saved = await this.saveDoc('sanidadLogs', {
+      ...prev,
+      completada: true,
+      completadaAt: new Date().toISOString()
+    });
+    await this.recordAudit(
+      'editar',
+      'Sanidad',
+      `Marcó completado: ${saved.tipo} — ${saved.producto || saved.tipo}`
+    );
+    return saved;
+  }
+
   async deleteSanidadLog(id) {
     const prev = (this.state.sanidadLogs || []).find((x) => x.id === id);
     await this.deleteDocItem('sanidadLogs', id);

@@ -4,7 +4,8 @@
   "private": true,
   "description": "PWA sincronizada en tiempo real para gestión avícola (producción, inventario, ventas, cobros y rentabilidad)",
   "scripts": {
-    "build": "node scripts/build-config.mjs"
+    "check": "node scripts/check.mjs",
+    "build": "node scripts/check.mjs && node scripts/build-config.mjs"
   },
   "dependencies": {
     "@vercel/blob": "^2.0.0"

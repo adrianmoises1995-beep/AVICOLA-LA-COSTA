@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { get, list, put } from '@vercel/blob';
+import { del, get, list, put } from '@vercel/blob';
 
 const COLLECTIONS = ['productions', 'sales', 'clients', 'expenses', 'mortalities', 'feedConsumptions', 'losses', 'sanidadLogs', 'orders', 'paymentReports', 'rateHistory', 'auditLogs'];
 const EGG_TYPES = ['Extra', 'A', 'B', 'C'];
@@ -1088,6 +1088,22 @@ export async function POST(request) {
           allowOverwrite: true
         });
         merged.lastBackupDate = todayVE;
+        try {
+          const listed = await list({ prefix: `backups/${farmId}/`, limit: 100 });
+          const sorted = (listed.blobs || [])
+            .map((b) => {
+              const m = String(b.pathname || '').match(/(\d{4}-\d{2}-\d{2})\.json$/);
+              return { pathname: b.pathname, date: m ? m[1] : '' };
+            })
+            .filter((b) => b.date)
+            .sort((a, b) => b.date.localeCompare(a.date));
+          const oldPaths = sorted.slice(30).map((b) => b.pathname);
+          if (oldPaths.length > 0) {
+            await del(oldPaths);
+          }
+        } catch (pruneErr) {
+          console.warn('No se pudieron limpiar respaldos antiguos:', pruneErr?.message || pruneErr);
+        }
       } catch (bkErr) {
         console.warn('No se pudo crear respaldo automático diario:', bkErr?.message || bkErr);
       }

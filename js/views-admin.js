@@ -1396,6 +1396,23 @@ export function renderVentasView(container, state, uiState) {
     const totalVenta = Math.round(qty * price * 100) / 100;
     const totalBs = Math.round(totalVenta * tasaSold * 100) / 100;
     const fecha = container.querySelector('#sale-fecha').value || todayISO;
+    const metodoPago = uiState.saleEstado === 'Pagado'
+      ? (container.querySelector('#sale-metodo-pago')?.value || uiState.saleMetodoPago || 'Pago Móvil')
+      : '';
+
+    const limiteCredito = Number(clientObj?.limiteCredito) || 0;
+    if (uiState.saleEstado === 'Pendiente' && clientObj && limiteCredito > 0) {
+      const nuevaDeuda = Math.round(((Number(clientObj.saldoPendiente) || 0) + totalVenta) * 100) / 100;
+      if (nuevaDeuda > limiteCredito + 0.009) {
+        const msg = `⚠️ ${clientObj.nombre} excederá su límite de crédito.\n\n` +
+          `• Límite configurado: ${formatMoney(limiteCredito, settings)}\n` +
+          `• Saldo actual: ${formatMoney(clientObj.saldoPendiente || 0, settings)}\n` +
+          `• Esta venta: ${formatMoney(totalVenta, settings)}\n` +
+          `• Nueva deuda total: ${formatMoney(nuevaDeuda, settings)}\n\n` +
+          `¿Deseas registrar esta venta a crédito de todas formas?`;
+        if (!confirm(msg)) return;
+      }
+    }
 
     await store.addSale({
       fecha,
@@ -1411,6 +1428,7 @@ export function renderVentasView(container, state, uiState) {
       tasaBCV: tasaSold,
       totalBs,
       estado: uiState.saleEstado,
+      metodoPago,
       fechaCobro: uiState.saleEstado === 'Pagado' ? fecha : null,
       notas: (uiState.saleNotas || '').trim()
     });
@@ -1514,6 +1532,26 @@ export function renderVentasView(container, state, uiState) {
         await openDebtorShareModal(debtor);
       }
     });
+  });
+
+  container.querySelectorAll('[data-receipt-sale]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const snap = store.getSnapshot();
+      const sale = snap.sales.find((s) => s.id === btn.dataset.receiptSale);
+      if (sale) openSaleReceiptModal(sale, snap);
+    });
+  });
+
+  container.querySelectorAll('[data-stmt-client]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const snap = store.getSnapshot();
+      const client = clientesConSaldo.find((c) => c.id === btn.dataset.stmtClient);
+      if (client) openClientStatementModal(client, snap);
+    });
+  });
+
+  container.querySelector('#sale-metodo-pago')?.addEventListener('change', (e) => {
+    uiState.saleMetodoPago = e.target.value;
   });
 
   container.querySelectorAll('[data-del-sale]').forEach((btn) => {
